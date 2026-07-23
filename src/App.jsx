@@ -2166,88 +2166,191 @@ function SensitivityConverter() {
 // ============================================================================
 // Consultar Perfil — busca resultados reais do KovaaK's a partir do link
 // da Steam do usuário, via a Edge Function "kovaaks-lookup" (Supabase).
+//
+// Fluxo: 1) cola o link da Steam -> resolve o perfil  2) escolhe um
+// benchmark real numa grade  3) vê a tabela de cenários com os ranks
+// PADRÃO do KovaaK's (Bronze/Silver/Gold/Platinum/Diamond/Master/
+// Grandmaster), calculados a partir do score real e dos rank_maxes que a
+// própria API do KovaaK's devolve.
 // ============================================================================
 
+// Lista de benchmarks reais — IDs e nomes confirmados a partir de respostas
+// reais da API do KovaaK's (não são inventados). Para adicionar mais, basta
+// incluir { id, label, author } aqui.
 const KOVAAKS_KNOWN_BENCHMARKS = [
-  { id: 84, label: "AIMERZ+ EASY S1" },
-  { id: 90, label: "AIMERZ+ HARD S1" },
-  { id: 71, label: "Temeski Tracking V2" },
-  { id: 2, label: "Voltaic Benchmarks (padrão)" },
+  { id: 84, label: "AIMERZ+ EASY S1", author: "wa11p1per the creator" },
+  { id: 90, label: "AIMERZ+ HARD S1", author: "wa11p1per the creator" },
+  { id: 71, label: "Temeski Tracking V2", author: "Temeski" },
+  { id: 150, label: "Temeski Movement Tracking 4", author: "Temeski" },
+  { id: 164, label: "Simple Tracking", author: "星川みつき" },
+  { id: 194, label: "Shimmy Static Benchmarks", author: "shimmy" },
+  { id: 227, label: "TSK Benchmarks", author: "tsk" },
+  { id: 235, label: "Voltaic Benchmarks INT S4", author: "Shishigami" },
+  { id: 85, label: "e1se Tracking", author: "DrUninstall" },
+  { id: 138, label: "Mariflax Benchmarks", author: "MariFlax" },
 ];
 
-function KovaaksRankBar({ score, rankMaxes }) {
+// Ranks padrão do KovaaK's (No Rank + 19 tiers), na ordem que a própria API
+// devolve no campo "ranks" da resposta de progresso de benchmark.
+const KOVAAKS_DEFAULT_RANK_NAMES = [
+  "No Rank", "Bronze I", "Bronze II", "Bronze III",
+  "Silver I", "Silver II", "Silver III",
+  "Gold I", "Gold II", "Gold III",
+  "Plat I", "Plat II", "Plat III",
+  "Diamond I", "Diamond II", "Diamond III",
+  "Master I", "Master II", "Master III",
+  "Grandmaster",
+];
+
+function getScenarioRankInfo(score, rankMaxes, apiRanks) {
+  const s = Number(score) || 0;
   if (!Array.isArray(rankMaxes) || rankMaxes.length === 0) return null;
-  const max = rankMaxes[rankMaxes.length - 1];
-  const pct = Math.max(0, Math.min(100, (Number(score || 0) / max) * 100));
-  const tierIndex = rankMaxes.findIndex((m) => score < m);
-  const tierLabel =
-    tierIndex === -1 ? `Tier ${rankMaxes.length} (máx)` : `Tier ${tierIndex + 1}/${rankMaxes.length}`;
+
+  let tierIdx = 0;
+  for (let i = 0; i < rankMaxes.length; i++) {
+    if (s >= rankMaxes[i]) tierIdx = i + 1;
+  }
+
+  const names = Array.isArray(apiRanks) && apiRanks.length
+    ? apiRanks.map((r) => r?.name).filter(Boolean)
+    : KOVAAKS_DEFAULT_RANK_NAMES;
+  const colors = Array.isArray(apiRanks) && apiRanks.length
+    ? apiRanks.map((r) => r?.color)
+    : [];
+
+  const prevMax = tierIdx > 0 ? rankMaxes[tierIdx - 1] : 0;
+  const nextMax = rankMaxes[tierIdx] ?? null;
+  const pct = nextMax != null
+    ? Math.max(0, Math.min(100, ((s - prevMax) / (nextMax - prevMax)) * 100))
+    : 100;
+
+  return {
+    name: names[tierIdx] || `Tier ${tierIdx}`,
+    color: colors[tierIdx] || "#a855f7",
+    pct,
+    isMax: tierIdx >= rankMaxes.length,
+  };
+}
+
+function KovaaksRankBar({ score, rankMaxes, apiRanks }) {
+  const info = getScenarioRankInfo(score, rankMaxes, apiRanks);
+  if (!info) return <span className="text-[#5c5768] text-xs">—</span>;
 
   return (
-    <div className="flex flex-col gap-1 min-w-[140px]">
+    <div className="flex flex-col gap-1 min-w-[130px]">
+      <span
+        className="text-[11px] font-bold"
+        style={{ color: info.color && info.color.trim() ? info.color : "#c4c8d0" }}
+      >
+        {info.name}
+      </span>
       <div className="h-1.5 rounded-full bg-[#201f24] overflow-hidden">
         <div
           className="h-full rounded-full"
           style={{
-            width: `${pct}%`,
-            background: "linear-gradient(90deg, #7c3aed, #c084fc)",
+            width: `${info.pct}%`,
+            background: info.isMax
+              ? "linear-gradient(90deg, #f59e0b, #fbbf24)"
+              : "linear-gradient(90deg, #7c3aed, #c084fc)",
           }}
         />
       </div>
-      <span className="text-[10.5px] text-[#5c5768] font-semibold">{tierLabel}</span>
+    </div>
+  );
+}
+
+function KovaaksBenchmarkGrid({ onSelect }) {
+  return (
+    <div>
+      <h3 className="text-sm font-bold text-[#f1ecff] mb-3">Escolha um benchmark</h3>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {KOVAAKS_KNOWN_BENCHMARKS.map((b) => (
+          <button
+            key={b.id}
+            onClick={() => onSelect(b.id)}
+            className="text-left bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-4 flex flex-col gap-1 hover:border-[#a855f7] hover:bg-[#131315] transition-colors cursor-pointer"
+          >
+            <div className="font-bold text-[14px] text-[#f1ecff]">{b.label}</div>
+            <div className="text-xs text-[#5c5768]">por {b.author}</div>
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
 
 function KovaaksProfileLookup() {
   const [steamInput, setSteamInput] = useState("");
-  const [benchmarkId, setBenchmarkId] = useState(KOVAAKS_KNOWN_BENCHMARKS[0].id);
-  const [customBenchmarkId, setCustomBenchmarkId] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [loadingProfile, setLoadingProfile] = useState(false);
+  const [loadingBenchmark, setLoadingBenchmark] = useState(false);
   const [error, setError] = useState("");
-  const [result, setResult] = useState(null);
+  const [steamProfile, setSteamProfile] = useState(null);
+  const [selectedBenchmarkId, setSelectedBenchmarkId] = useState(null);
+  const [benchmarkResult, setBenchmarkResult] = useState(null);
 
-  const effectiveBenchmarkId = customBenchmarkId.trim()
-    ? Number(customBenchmarkId.trim())
-    : benchmarkId;
+  async function callLookup(benchmarkId) {
+    const { data, error: fnError } = await supabase.functions.invoke("kovaaks-lookup", {
+      body: { steamInput: steamInput.trim(), benchmarkId: benchmarkId || undefined },
+    });
+    if (fnError) throw fnError;
+    if (data?.error) {
+      throw new Error(
+        data.error.startsWith("STEAM")
+          ? "Não foi possível encontrar esse perfil da Steam. Confira o link e se ele está público."
+          : "Não foi possível buscar os dados agora. Tente novamente em instantes."
+      );
+    }
+    return data;
+  }
 
-  async function handleSearch(e) {
+  async function handleSearchProfile(e) {
     e.preventDefault();
     if (!steamInput.trim()) return;
-    setLoading(true);
+    setLoadingProfile(true);
     setError("");
-    setResult(null);
+    setSteamProfile(null);
+    setBenchmarkResult(null);
+    setSelectedBenchmarkId(null);
 
     try {
-      const { data, error: fnError } = await supabase.functions.invoke("kovaaks-lookup", {
-        body: { steamInput: steamInput.trim(), benchmarkId: effectiveBenchmarkId },
-      });
-
-      if (fnError) throw fnError;
-      if (data?.error) {
-        setError(
-          data.error.startsWith("STEAM")
-            ? "Não foi possível encontrar esse perfil da Steam. Confira o link e se ele está público."
-            : "Não foi possível buscar os dados agora. Tente novamente em instantes."
-        );
-        return;
-      }
-
-      setResult(data);
+      const data = await callLookup(null);
+      setSteamProfile(data.steam);
     } catch (err) {
       console.error(err);
-      setError("Erro ao consultar o perfil. Tente novamente em instantes.");
+      setError(err.message || "Erro ao consultar o perfil. Tente novamente em instantes.");
     } finally {
-      setLoading(false);
+      setLoadingProfile(false);
     }
   }
 
-  const categories = result?.benchmark?.categories
-    ? Object.entries(result.benchmark.categories)
-    : [];
+  async function handleSelectBenchmark(benchmarkId) {
+    setSelectedBenchmarkId(benchmarkId);
+    setLoadingBenchmark(true);
+    setError("");
+    setBenchmarkResult(null);
+
+    try {
+      const data = await callLookup(benchmarkId);
+      setBenchmarkResult(data.benchmark);
+    } catch (err) {
+      console.error(err);
+      setError(err.message || "Erro ao buscar o benchmark. Tente novamente em instantes.");
+    } finally {
+      setLoadingBenchmark(false);
+    }
+  }
+
+  function handleBackToGrid() {
+    setSelectedBenchmarkId(null);
+    setBenchmarkResult(null);
+    setError("");
+  }
+
+  const categories = benchmarkResult?.categories ? Object.entries(benchmarkResult.categories) : [];
+  const selectedBenchmarkLabel = KOVAAKS_KNOWN_BENCHMARKS.find((b) => b.id === selectedBenchmarkId)?.label;
 
   return (
-    <div className="max-w-[900px] mx-auto">
+    <div className="max-w-[980px] mx-auto">
       <div className="mb-6">
         <h2 className="text-xl font-bold m-0 mb-1.5">Consultar Perfil — KovaaK's</h2>
         <p className="text-[#9a95a8] text-sm m-0">
@@ -2256,8 +2359,8 @@ function KovaaksProfileLookup() {
         </p>
       </div>
 
-      <form onSubmit={handleSearch} className="flex flex-col gap-3 mb-8">
-        <div className="flex gap-2.5 flex-wrap">
+      {!steamProfile && (
+        <form onSubmit={handleSearchProfile} className="flex gap-2.5 flex-wrap mb-8">
           <input
             type="text"
             value={steamInput}
@@ -2265,40 +2368,16 @@ function KovaaksProfileLookup() {
             placeholder="https://steamcommunity.com/id/seunome ou SteamID64"
             className="flex-1 min-w-[260px] bg-[#0c0c0e] border border-[#201f24] text-[#f1ecff] rounded-[9px] py-2.5 px-3.5 text-sm outline-none focus:border-[#a855f7] focus:bg-[#131315] transition-colors"
           />
-          <select
-            value={customBenchmarkId ? "custom" : benchmarkId}
-            onChange={(e) => {
-              if (e.target.value === "custom") return;
-              setBenchmarkId(Number(e.target.value));
-              setCustomBenchmarkId("");
-            }}
-            className="bg-[#0c0c0e] border border-[#201f24] text-[#f1ecff] rounded-[9px] py-2.5 px-3 text-sm outline-none focus:border-[#a855f7] cursor-pointer"
-          >
-            {KOVAAKS_KNOWN_BENCHMARKS.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.label}
-              </option>
-            ))}
-            <option value="custom">ID de benchmark customizado…</option>
-          </select>
           <button
             type="submit"
-            disabled={loading || !steamInput.trim()}
+            disabled={loadingProfile || !steamInput.trim()}
             className="inline-flex items-center gap-2 bg-[#a855f7] text-white rounded-[9px] px-4 py-2.5 text-sm font-semibold cursor-pointer hover:bg-[#9333ea] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {loading ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}
-            Buscar
+            {loadingProfile ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}
+            Buscar perfil
           </button>
-        </div>
-
-        <input
-          type="text"
-          value={customBenchmarkId}
-          onChange={(e) => setCustomBenchmarkId(e.target.value)}
-          placeholder="…ou digite o ID numérico de um benchmark específico (opcional)"
-          className="bg-[#0c0c0e] border border-[#201f24] text-[#9a95a8] rounded-[9px] py-2 px-3.5 text-xs outline-none focus:border-[#a855f7] transition-colors max-w-[420px]"
-        />
-      </form>
+        </form>
+      )}
 
       {error && (
         <div className="flex items-start gap-2.5 bg-[#2a1414] border border-[#5c2323] text-[#ff9a9a] rounded-[10px] px-4 py-3 text-sm mb-6">
@@ -2307,106 +2386,132 @@ function KovaaksProfileLookup() {
         </div>
       )}
 
-      {result?.steam && (
+      {steamProfile && (
         <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5 flex items-center gap-4 mb-6 flex-wrap">
-          {result.steam.avatarFull && (
+          {steamProfile.avatarFull && (
             <img
-              src={result.steam.avatarFull}
-              alt={result.steam.personaName}
+              src={steamProfile.avatarFull}
+              alt={steamProfile.personaName}
               className="w-16 h-16 rounded-[10px] border border-[#201f24] flex-shrink-0"
             />
           )}
           <div className="flex-1 min-w-[180px]">
-            <div className="text-lg font-bold text-[#f1ecff]">{result.steam.personaName}</div>
+            <div className="text-lg font-bold text-[#f1ecff]">{steamProfile.personaName}</div>
             <a
-              href={result.steam.profileUrl}
+              href={steamProfile.profileUrl}
               target="_blank"
               rel="noreferrer"
               className="text-xs text-[#9a95a8] hover:text-[#a855f7] transition-colors break-all"
             >
-              {result.steam.profileUrl}
+              {steamProfile.profileUrl}
             </a>
           </div>
-          {result.benchmark && (
-            <div className="flex gap-6 text-right">
-              <div>
-                <div className="text-[10.5px] text-[#5c5768] font-semibold uppercase tracking-wide">
-                  Progresso
+          <button
+            onClick={() => {
+              setSteamProfile(null);
+              setSelectedBenchmarkId(null);
+              setBenchmarkResult(null);
+              setSteamInput("");
+            }}
+            className="text-xs text-[#5c5768] hover:text-[#f1ecff] font-semibold underline decoration-dotted"
+          >
+            Trocar perfil
+          </button>
+        </div>
+      )}
+
+      {steamProfile && selectedBenchmarkId === null && (
+        <KovaaksBenchmarkGrid onSelect={handleSelectBenchmark} />
+      )}
+
+      {steamProfile && selectedBenchmarkId !== null && (
+        <div>
+          <button
+            onClick={handleBackToGrid}
+            className="inline-flex items-center gap-1.5 text-xs text-[#9a95a8] hover:text-[#f1ecff] font-semibold mb-4 cursor-pointer"
+          >
+            <ArrowRight size={13} className="rotate-180" /> Voltar para a lista de benchmarks
+          </button>
+
+          {loadingBenchmark && (
+            <div className="flex items-center gap-2 text-[#9a95a8] text-sm py-10 justify-center">
+              <Loader2 size={16} className="animate-spin" /> Carregando resultados de {selectedBenchmarkLabel}…
+            </div>
+          )}
+
+          {!loadingBenchmark && benchmarkResult && (
+            <>
+              <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5 flex items-center justify-between gap-4 flex-wrap mb-6">
+                <div>
+                  <div className="text-xs text-[#5c5768] font-semibold mb-0.5">{selectedBenchmarkLabel}</div>
+                  <div className="text-[10.5px] text-[#5c5768] font-semibold uppercase tracking-wide">Progresso</div>
+                  <div className="text-lg font-extrabold text-[#f1ecff]">
+                    {Number(benchmarkResult.benchmark_progress ?? 0).toLocaleString("pt-BR", { maximumFractionDigits: 0 })}
+                  </div>
                 </div>
-                <div className="text-lg font-extrabold text-[#f1ecff]">
-                  {Number(result.benchmark.benchmark_progress ?? 0).toLocaleString("pt-BR", {
-                    maximumFractionDigits: 0,
-                  })}
+                <div className="text-right">
+                  <div className="text-[10.5px] text-[#5c5768] font-semibold uppercase tracking-wide">Rank Geral</div>
+                  <div className="text-lg font-extrabold text-[#f1ecff]">
+                    #{benchmarkResult.overall_rank ?? "—"}
+                  </div>
                 </div>
               </div>
-              <div>
-                <div className="text-[10.5px] text-[#5c5768] font-semibold uppercase tracking-wide">
-                  Rank Geral
-                </div>
-                <div className="text-lg font-extrabold text-[#f1ecff]">
-                  #{result.benchmark.overall_rank ?? "—"}
-                </div>
+
+              <div className="flex flex-col gap-6">
+                {categories.map(([catName, catData]) => (
+                  <section key={catName}>
+                    <div className="flex items-center justify-between py-3 px-0.5 border-b border-[#201f24] mb-2">
+                      <h3 className="text-[15px] font-bold m-0">{catName}</h3>
+                      <span className="text-xs text-[#5c5768] font-semibold">
+                        Rank #{catData.category_rank ?? "—"}
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto border border-[#201f24] rounded-[10px] bg-[#0c0c0e]">
+                      <table className="w-full border-collapse text-sm">
+                        <thead>
+                          <tr>
+                            <th className="text-left py-2.5 px-3.5 text-xs text-[#5c5768] font-semibold border-b border-[#201f24]">Cenário</th>
+                            <th className="text-left py-2.5 px-3.5 text-xs text-[#5c5768] font-semibold border-b border-[#201f24]">Score</th>
+                            <th className="text-left py-2.5 px-3.5 text-xs text-[#5c5768] font-semibold border-b border-[#201f24]">Rank</th>
+                            <th className="text-left py-2.5 px-3.5 text-xs text-[#5c5768] font-semibold border-b border-[#201f24]">KovaaK's Rank</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {Object.entries(catData.scenarios || {}).map(([scName, sc]) => (
+                            <tr key={scName} className="border-b border-[#201f24] last:border-0">
+                              <td className="py-2.5 px-3.5 font-semibold text-[#f1ecff]">{scName}</td>
+                              <td className="py-2.5 px-3.5 text-[#c4c8d0]">
+                                {Number(sc.score ?? 0).toLocaleString("pt-BR", { maximumFractionDigits: 0 })}
+                              </td>
+                              <td className="py-2.5 px-3.5 text-[#9a95a8]">
+                                #{sc.scenario_rank ?? sc.leaderboard_rank ?? "—"}
+                              </td>
+                              <td className="py-2.5 px-3.5">
+                                <KovaaksRankBar score={sc.score} rankMaxes={sc.rank_maxes} apiRanks={benchmarkResult.ranks} />
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+                ))}
               </div>
+            </>
+          )}
+
+          {!loadingBenchmark && !benchmarkResult && !error && (
+            <div className="text-center text-[#5c5768] py-10 text-sm border border-[#201f24] rounded-[10px] bg-[#0c0c0e]">
+              Esse jogador ainda não tem resultados registrados para {selectedBenchmarkLabel}.
             </div>
           )}
         </div>
       )}
 
-      {result && !result.benchmark && (
-        <div className="text-center text-[#5c5768] py-10 text-sm border border-[#201f24] rounded-[10px] bg-[#0c0c0e]">
-          Esse jogador ainda não tem resultados registrados para o benchmark selecionado — tente
-          outro benchmark acima.
-        </div>
-      )}
-
-      {categories.length > 0 && (
-        <div className="flex flex-col gap-6">
-          {categories.map(([catName, catData]) => (
-            <section key={catName}>
-              <div className="flex items-center justify-between py-3 px-0.5 border-b border-[#201f24] mb-2">
-                <h3 className="text-[15px] font-bold m-0">{catName}</h3>
-                <span className="text-xs text-[#5c5768] font-semibold">
-                  Rank #{catData.category_rank ?? "—"}
-                </span>
-              </div>
-              <div className="overflow-x-auto border border-[#201f24] rounded-[10px] bg-[#0c0c0e]">
-                <table className="w-full border-collapse text-sm">
-                  <thead>
-                    <tr>
-                      <th className="text-left py-2.5 px-3.5 text-xs text-[#5c5768] font-semibold border-b border-[#201f24]">Cenário</th>
-                      <th className="text-left py-2.5 px-3.5 text-xs text-[#5c5768] font-semibold border-b border-[#201f24]">Score</th>
-                      <th className="text-left py-2.5 px-3.5 text-xs text-[#5c5768] font-semibold border-b border-[#201f24]">Rank</th>
-                      <th className="text-left py-2.5 px-3.5 text-xs text-[#5c5768] font-semibold border-b border-[#201f24]">Progresso</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {Object.entries(catData.scenarios || {}).map(([scName, sc]) => (
-                      <tr key={scName} className="border-b border-[#201f24] last:border-0">
-                        <td className="py-2.5 px-3.5 font-semibold text-[#f1ecff]">{scName}</td>
-                        <td className="py-2.5 px-3.5 text-[#c4c8d0]">
-                          {Number(sc.score ?? 0).toLocaleString("pt-BR", { maximumFractionDigits: 0 })}
-                        </td>
-                        <td className="py-2.5 px-3.5 text-[#9a95a8]">
-                          #{sc.scenario_rank ?? sc.leaderboard_rank ?? "—"}
-                        </td>
-                        <td className="py-2.5 px-3.5">
-                          <KovaaksRankBar score={sc.score} rankMaxes={sc.rank_maxes} />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          ))}
-        </div>
-      )}
-
       <p className="text-[#5c5768] text-xs mt-8">
-        Dados obtidos em tempo real da API pública do KovaaK's a partir do seu SteamID64. Essa API
-        não é oficial — os nomes de tiers customizados de alguns benchmarks de terceiros (ex.
-        "Prophet/Saint/Angelic") não são expostos por ela, então aqui mostramos score, rank e
-        progresso numérico bruto por cenário.
+        Dados obtidos em tempo real da API pública do KovaaK's a partir do seu SteamID64. Os ranks
+        exibidos (Bronze/Silver/Gold/Platinum/Diamond/Master/Grandmaster) são o sistema padrão do
+        KovaaK's — nomes de tier customizados de coleções de terceiros não são expostos por essa API.
       </p>
     </div>
   );
