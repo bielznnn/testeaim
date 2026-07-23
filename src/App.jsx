@@ -2163,10 +2163,259 @@ function SensitivityConverter() {
   );
 }
 
+// ============================================================================
+// Consultar Perfil — busca resultados reais do KovaaK's a partir do link
+// da Steam do usuário, via a Edge Function "kovaaks-lookup" (Supabase).
+// ============================================================================
+
+const KOVAAKS_KNOWN_BENCHMARKS = [
+  { id: 84, label: "AIMERZ+ EASY S1" },
+  { id: 90, label: "AIMERZ+ HARD S1" },
+  { id: 71, label: "Temeski Tracking V2" },
+  { id: 2, label: "Voltaic Benchmarks (padrão)" },
+];
+
+function KovaaksRankBar({ score, rankMaxes }) {
+  if (!Array.isArray(rankMaxes) || rankMaxes.length === 0) return null;
+  const max = rankMaxes[rankMaxes.length - 1];
+  const pct = Math.max(0, Math.min(100, (Number(score || 0) / max) * 100));
+  const tierIndex = rankMaxes.findIndex((m) => score < m);
+  const tierLabel =
+    tierIndex === -1 ? `Tier ${rankMaxes.length} (máx)` : `Tier ${tierIndex + 1}/${rankMaxes.length}`;
+
+  return (
+    <div className="flex flex-col gap-1 min-w-[140px]">
+      <div className="h-1.5 rounded-full bg-[#201f24] overflow-hidden">
+        <div
+          className="h-full rounded-full"
+          style={{
+            width: `${pct}%`,
+            background: "linear-gradient(90deg, #7c3aed, #c084fc)",
+          }}
+        />
+      </div>
+      <span className="text-[10.5px] text-[#5c5768] font-semibold">{tierLabel}</span>
+    </div>
+  );
+}
+
+function KovaaksProfileLookup() {
+  const [steamInput, setSteamInput] = useState("");
+  const [benchmarkId, setBenchmarkId] = useState(KOVAAKS_KNOWN_BENCHMARKS[0].id);
+  const [customBenchmarkId, setCustomBenchmarkId] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState(null);
+
+  const effectiveBenchmarkId = customBenchmarkId.trim()
+    ? Number(customBenchmarkId.trim())
+    : benchmarkId;
+
+  async function handleSearch(e) {
+    e.preventDefault();
+    if (!steamInput.trim()) return;
+    setLoading(true);
+    setError("");
+    setResult(null);
+
+    try {
+      const { data, error: fnError } = await supabase.functions.invoke("kovaaks-lookup", {
+        body: { steamInput: steamInput.trim(), benchmarkId: effectiveBenchmarkId },
+      });
+
+      if (fnError) throw fnError;
+      if (data?.error) {
+        setError(
+          data.error.startsWith("STEAM")
+            ? "Não foi possível encontrar esse perfil da Steam. Confira o link e se ele está público."
+            : "Não foi possível buscar os dados agora. Tente novamente em instantes."
+        );
+        return;
+      }
+
+      setResult(data);
+    } catch (err) {
+      console.error(err);
+      setError("Erro ao consultar o perfil. Tente novamente em instantes.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const categories = result?.benchmark?.categories
+    ? Object.entries(result.benchmark.categories)
+    : [];
+
+  return (
+    <div className="max-w-[900px] mx-auto">
+      <div className="mb-6">
+        <h2 className="text-xl font-bold m-0 mb-1.5">Consultar Perfil — KovaaK's</h2>
+        <p className="text-[#9a95a8] text-sm m-0">
+          Cole o link do seu perfil da Steam (ou seu SteamID64) para ver seus resultados reais de
+          benchmark direto do KovaaK's.
+        </p>
+      </div>
+
+      <form onSubmit={handleSearch} className="flex flex-col gap-3 mb-8">
+        <div className="flex gap-2.5 flex-wrap">
+          <input
+            type="text"
+            value={steamInput}
+            onChange={(e) => setSteamInput(e.target.value)}
+            placeholder="https://steamcommunity.com/id/seunome ou SteamID64"
+            className="flex-1 min-w-[260px] bg-[#0c0c0e] border border-[#201f24] text-[#f1ecff] rounded-[9px] py-2.5 px-3.5 text-sm outline-none focus:border-[#a855f7] focus:bg-[#131315] transition-colors"
+          />
+          <select
+            value={customBenchmarkId ? "custom" : benchmarkId}
+            onChange={(e) => {
+              if (e.target.value === "custom") return;
+              setBenchmarkId(Number(e.target.value));
+              setCustomBenchmarkId("");
+            }}
+            className="bg-[#0c0c0e] border border-[#201f24] text-[#f1ecff] rounded-[9px] py-2.5 px-3 text-sm outline-none focus:border-[#a855f7] cursor-pointer"
+          >
+            {KOVAAKS_KNOWN_BENCHMARKS.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.label}
+              </option>
+            ))}
+            <option value="custom">ID de benchmark customizado…</option>
+          </select>
+          <button
+            type="submit"
+            disabled={loading || !steamInput.trim()}
+            className="inline-flex items-center gap-2 bg-[#a855f7] text-white rounded-[9px] px-4 py-2.5 text-sm font-semibold cursor-pointer hover:bg-[#9333ea] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {loading ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}
+            Buscar
+          </button>
+        </div>
+
+        <input
+          type="text"
+          value={customBenchmarkId}
+          onChange={(e) => setCustomBenchmarkId(e.target.value)}
+          placeholder="…ou digite o ID numérico de um benchmark específico (opcional)"
+          className="bg-[#0c0c0e] border border-[#201f24] text-[#9a95a8] rounded-[9px] py-2 px-3.5 text-xs outline-none focus:border-[#a855f7] transition-colors max-w-[420px]"
+        />
+      </form>
+
+      {error && (
+        <div className="flex items-start gap-2.5 bg-[#2a1414] border border-[#5c2323] text-[#ff9a9a] rounded-[10px] px-4 py-3 text-sm mb-6">
+          <ShieldAlert size={16} className="flex-shrink-0 mt-0.5" />
+          {error}
+        </div>
+      )}
+
+      {result?.steam && (
+        <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5 flex items-center gap-4 mb-6 flex-wrap">
+          {result.steam.avatarFull && (
+            <img
+              src={result.steam.avatarFull}
+              alt={result.steam.personaName}
+              className="w-16 h-16 rounded-[10px] border border-[#201f24] flex-shrink-0"
+            />
+          )}
+          <div className="flex-1 min-w-[180px]">
+            <div className="text-lg font-bold text-[#f1ecff]">{result.steam.personaName}</div>
+            <a
+              href={result.steam.profileUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="text-xs text-[#9a95a8] hover:text-[#a855f7] transition-colors break-all"
+            >
+              {result.steam.profileUrl}
+            </a>
+          </div>
+          {result.benchmark && (
+            <div className="flex gap-6 text-right">
+              <div>
+                <div className="text-[10.5px] text-[#5c5768] font-semibold uppercase tracking-wide">
+                  Progresso
+                </div>
+                <div className="text-lg font-extrabold text-[#f1ecff]">
+                  {Number(result.benchmark.benchmark_progress ?? 0).toLocaleString("pt-BR", {
+                    maximumFractionDigits: 0,
+                  })}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10.5px] text-[#5c5768] font-semibold uppercase tracking-wide">
+                  Rank Geral
+                </div>
+                <div className="text-lg font-extrabold text-[#f1ecff]">
+                  #{result.benchmark.overall_rank ?? "—"}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {result && !result.benchmark && (
+        <div className="text-center text-[#5c5768] py-10 text-sm border border-[#201f24] rounded-[10px] bg-[#0c0c0e]">
+          Esse jogador ainda não tem resultados registrados para o benchmark selecionado — tente
+          outro benchmark acima.
+        </div>
+      )}
+
+      {categories.length > 0 && (
+        <div className="flex flex-col gap-6">
+          {categories.map(([catName, catData]) => (
+            <section key={catName}>
+              <div className="flex items-center justify-between py-3 px-0.5 border-b border-[#201f24] mb-2">
+                <h3 className="text-[15px] font-bold m-0">{catName}</h3>
+                <span className="text-xs text-[#5c5768] font-semibold">
+                  Rank #{catData.category_rank ?? "—"}
+                </span>
+              </div>
+              <div className="overflow-x-auto border border-[#201f24] rounded-[10px] bg-[#0c0c0e]">
+                <table className="w-full border-collapse text-sm">
+                  <thead>
+                    <tr>
+                      <th className="text-left py-2.5 px-3.5 text-xs text-[#5c5768] font-semibold border-b border-[#201f24]">Cenário</th>
+                      <th className="text-left py-2.5 px-3.5 text-xs text-[#5c5768] font-semibold border-b border-[#201f24]">Score</th>
+                      <th className="text-left py-2.5 px-3.5 text-xs text-[#5c5768] font-semibold border-b border-[#201f24]">Rank</th>
+                      <th className="text-left py-2.5 px-3.5 text-xs text-[#5c5768] font-semibold border-b border-[#201f24]">Progresso</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {Object.entries(catData.scenarios || {}).map(([scName, sc]) => (
+                      <tr key={scName} className="border-b border-[#201f24] last:border-0">
+                        <td className="py-2.5 px-3.5 font-semibold text-[#f1ecff]">{scName}</td>
+                        <td className="py-2.5 px-3.5 text-[#c4c8d0]">
+                          {Number(sc.score ?? 0).toLocaleString("pt-BR", { maximumFractionDigits: 0 })}
+                        </td>
+                        <td className="py-2.5 px-3.5 text-[#9a95a8]">
+                          #{sc.scenario_rank ?? sc.leaderboard_rank ?? "—"}
+                        </td>
+                        <td className="py-2.5 px-3.5">
+                          <KovaaksRankBar score={sc.score} rankMaxes={sc.rank_maxes} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+
+      <p className="text-[#5c5768] text-xs mt-8">
+        Dados obtidos em tempo real da API pública do KovaaK's a partir do seu SteamID64. Essa API
+        não é oficial — os nomes de tiers customizados de alguns benchmarks de terceiros (ex.
+        "Prophet/Saint/Angelic") não são expostos por ela, então aqui mostramos score, rank e
+        progresso numérico bruto por cenário.
+      </p>
+    </div>
+  );
+}
+
 export default function AimTrainingPlaylists() {
   const [authenticated, setAuthenticated] = useState(false);
   const [entered, setEntered] = useState(false);
-  const [page, setPage] = useState("playlists"); // playlists | sensitivity | resources | accel | rotina | aimlab | tracking | sensimatcher
+  const [page, setPage] = useState("playlists"); // playlists | sensitivity | resources | accel | rotina | aimlab | tracking | sensimatcher | kovaaks
   const [search, setSearch] = useState("");
   const [activeCat, setActiveCat] = useState("all");
   const [view, setView] = useState("table");
@@ -2328,6 +2577,17 @@ export default function AimTrainingPlaylists() {
             >
               Sensitivity Matcher
             </button>
+            <button
+              onClick={() => setPage("kovaaks")}
+              className={
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors " +
+                (page === "kovaaks"
+                  ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
+                  : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
+              }
+            >
+              Consultar Perfil
+            </button>
           </div>
 
           {page === "playlists" && (
@@ -2411,6 +2671,7 @@ export default function AimTrainingPlaylists() {
         {page === "aimlab" && <AimlabMaps />}
         {page === "tracking" && <Tracking />}
         {page === "sensimatcher" && <SensitivityMatcher />}
+        {page === "kovaaks" && <KovaaksProfileLookup />}
 
         {page === "playlists" && (
         <>
