@@ -1432,33 +1432,64 @@ function PlaylistRow({ row, expanded, onToggle }) {
   );
 }
 
-// Valores de "yaw" (graus de rotação por count do mouse, em sensibilidade 1).
-// Baseado em constantes de engine amplamente publicadas por sites de conversão
-// de sensibilidade da comunidade. Sirvam como ponto de partida — pequenos
-// ajustes finos por gosto pessoal são normais.
-const SENS_GAMES = [
-  { id: "csgo", name: "CS:GO / CS2", yaw: 0.022 },
-  { id: "valorant", name: "Valorant", yaw: 0.07 },
-  { id: "apex", name: "Apex Legends", yaw: 0.022 },
-  { id: "overwatch2", name: "Overwatch 2", yaw: 0.0066 },
-  { id: "cod", name: "Call of Duty / Warzone", yaw: 0.0066 },
-  { id: "halo", name: "Halo Infinite", yaw: 0.022 },
-  { id: "r6", name: "Rainbow Six Siege", yaw: 0.00572958 },
-  { id: "destiny2", name: "Destiny 2", yaw: 0.0066 },
-  { id: "rust", name: "Rust", yaw: 0.003939 },
-  { id: "fortnite", name: "Fortnite", yaw: 0.005555 },
-];
+// ============================================================================
+// Conversor FiveM -> Aim Lab / Kovaaks
+// Lógica portada 1:1 do bot de Discord (main.py): tabela real de DPI -> 360°
+// Distance (com sensibilidade 0 no FiveM) + fatores de multiplicação por
+// sensibilidade do FiveM, com interpolação linear para valores intermediários.
+// ============================================================================
 
-function cmPer360(sens, dpi, yaw) {
-  if (!sens || !dpi || !yaw) return 0;
-  const countsPer360 = 360 / (sens * yaw);
-  const inches = countsPer360 / dpi;
-  return inches * 2.54;
+// Tabela real: DPI -> 360 Distance (sensi 0 no FiveM)
+const DPI_DISTANCE_TABLE = {
+  50: 557.417, 100: 278.708, 150: 185.806, 200: 139.354, 250: 111.483,
+  300: 92.903, 350: 79.631, 400: 69.677, 450: 62.935, 500: 55.742,
+  550: 50.674, 600: 46.451, 650: 42.878, 700: 39.815, 750: 37.161,
+  800: 34.839, 850: 32.789, 900: 30.968, 950: 29.338, 1000: 27.871,
+  1050: 26.544, 1100: 25.337, 1150: 24.236, 1200: 23.226, 1250: 22.297,
+  1300: 21.439, 1350: 20.645, 1400: 19.908, 1450: 19.221, 1500: 18.581,
+  1550: 17.981, 1600: 17.419, 1650: 16.891, 1700: 16.395, 1750: 15.926,
+  1800: 15.484, 1850: 15.065, 1900: 14.669, 1950: 14.293, 2000: 13.935,
+  2050: 13.596, 2100: 13.272, 2150: 12.963, 2200: 12.669, 2250: 12.387,
+  2300: 12.118, 2350: 11.86, 2400: 11.613, 2450: 11.376, 2500: 11.148,
+  2550: 10.93, 2600: 10.72,
+};
+
+const MULTIPLICATION_FACTORS = {
+  "-50": 5.887, "-40": 2.978, "-30": 1.994, "-25": 1.709, "-20": 1.498,
+  "-10": 1.199, "0": 1.0, "10": 0.858, "20": 0.751, "30": 0.667,
+  "40": 0.601, "50": 0.547,
+};
+
+// Interpolação linear entre os pontos conhecidos de sensibilidade do FiveM
+function interpolateFactor(sensi) {
+  const keys = Object.keys(MULTIPLICATION_FACTORS).map(Number).sort((a, b) => a - b);
+  if (sensi < keys[0] || sensi > keys[keys.length - 1]) return null;
+  for (let i = 0; i < keys.length - 1; i++) {
+    const lower = keys[i];
+    const upper = keys[i + 1];
+    if (sensi >= lower && sensi <= upper) {
+      const lowerVal = MULTIPLICATION_FACTORS[String(lower)];
+      const upperVal = MULTIPLICATION_FACTORS[String(upper)];
+      return lowerVal + ((sensi - lower) * (upperVal - lowerVal)) / (upper - lower);
+    }
+  }
+  return null;
 }
 
-function convertSens(sourceSens, sourceYaw, targetYaw) {
-  return sourceSens * (sourceYaw / targetYaw);
+// Retorna a distância 360° (cm) equivalente para Aim Lab/Kovaaks, ou null se
+// o DPI não está na tabela ou a sensibilidade está fora do intervalo válido.
+function calcularDistanceFiveM(dpi, fivemSensi) {
+  const baseDistance = DPI_DISTANCE_TABLE[dpi];
+  if (baseDistance === undefined) return null;
+  let factor = MULTIPLICATION_FACTORS[String(fivemSensi)];
+  if (factor === undefined) factor = interpolateFactor(fivemSensi);
+  if (factor === null || factor === undefined) return null;
+  return Math.round(baseDistance * factor * 100000) / 100000;
 }
+
+const FIVEM_VALID_DPIS = Object.keys(DPI_DISTANCE_TABLE).map(Number).sort((a, b) => a - b);
+const FIVEM_SENSI_MIN = -50;
+const FIVEM_SENSI_MAX = 50;
 
 const KVK_HUB_SECTIONS = [
   {
@@ -2030,27 +2061,24 @@ function ThemesResources() {
 }
 
 function SensitivityConverter() {
-  const [sourceId, setSourceId] = useState("csgo");
-  const [sourceSens, setSourceSens] = useState("1.0");
-  const [dpi, setDpi] = useState("800");
-  const [copiedId, setCopiedId] = useState(null);
+  const [dpi, setDpi] = useState("1600");
+  const [fivemSensi, setFivemSensi] = useState("0");
+  const [copied, setCopied] = useState(false);
 
-  const sourceGame = SENS_GAMES.find((g) => g.id === sourceId) || SENS_GAMES[0];
-  const sensNum = parseFloat(String(sourceSens).replace(",", ".")) || 0;
-  const dpiNum = parseFloat(String(dpi).replace(",", ".")) || 0;
+  const dpiNum = parseInt(String(dpi).replace(/[^\d-]/g, ""), 10);
+  const sensiNum = parseFloat(String(fivemSensi).replace(",", "."));
 
-  const results = useMemo(() => {
-    return SENS_GAMES.filter((g) => g.id !== sourceId).map((g) => {
-      const targetSens = convertSens(sensNum, sourceGame.yaw, g.yaw);
-      return { ...g, sens: targetSens };
-    });
-  }, [sourceId, sensNum, sourceGame.yaw]);
+  const dpiValid = !Number.isNaN(dpiNum) && DPI_DISTANCE_TABLE[dpiNum] !== undefined;
+  const sensiValid = !Number.isNaN(sensiNum) && sensiNum >= FIVEM_SENSI_MIN && sensiNum <= FIVEM_SENSI_MAX;
 
-  const cm360 = cmPer360(sensNum, dpiNum, sourceGame.yaw);
-  const eDpi = Math.round(sensNum * dpiNum);
+  const result = useMemo(() => {
+    if (!dpiValid || !sensiValid) return null;
+    return calcularDistanceFiveM(dpiNum, sensiNum);
+  }, [dpiValid, sensiValid, dpiNum, sensiNum]);
 
-  function handleCopy(id, value) {
-    const text = value.toFixed(4);
+  function handleCopy() {
+    if (result === null) return;
+    const text = result.toFixed(5);
     if (navigator.clipboard && window.isSecureContext) {
       navigator.clipboard.writeText(text).catch(() => {});
     } else {
@@ -2064,96 +2092,72 @@ function SensitivityConverter() {
       document.execCommand("copy");
       document.body.removeChild(ta);
     }
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 1200);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1200);
   }
 
   return (
     <div>
       <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5 mb-6">
-        <h2 className="text-[17px] font-bold m-0 mb-1">Conversor de Sensibilidade</h2>
+        <h2 className="text-[17px] font-bold m-0 mb-1">Conversor FiveM → Aim Lab / Kovaaks</h2>
         <p className="text-[#5c5768] text-[13px] m-0 mb-4">
-          Converta sua sensibilidade entre jogos mantendo a mesma distância física de mira (cm/360°), pra preservar sua memória muscular.
+          Calcule a distância 360° (cm) equivalente no Aim Lab/Kovaaks a partir do seu DPI e da sua sensibilidade do FiveM, pra manter a mesma sensação de mira dentro e fora do jogo.
         </p>
 
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 sm:grid-cols-2">
           <label className="flex flex-col gap-1.5">
-            <span className="text-xs text-[#9a95a8] font-semibold">Jogo de origem</span>
+            <span className="text-xs text-[#9a95a8] font-semibold">DPI do mouse</span>
             <select
-              value={sourceId}
-              onChange={(e) => setSourceId(e.target.value)}
+              value={DPI_DISTANCE_TABLE[dpiNum] !== undefined ? dpiNum : ""}
+              onChange={(e) => setDpi(e.target.value)}
               className="w-full bg-[#000000] border border-[#201f24] text-[#f1ecff] rounded-[9px] py-2.5 px-3 text-sm outline-none focus:border-[#a855f7] transition-colors"
             >
-              {SENS_GAMES.map((g) => (
-                <option key={g.id} value={g.id}>{g.name}</option>
+              <option value="" disabled>Selecione o DPI</option>
+              {FIVEM_VALID_DPIS.map((d) => (
+                <option key={d} value={d}>{d}</option>
               ))}
             </select>
           </label>
 
           <label className="flex flex-col gap-1.5">
-            <span className="text-xs text-[#9a95a8] font-semibold">Sensibilidade</span>
+            <span className="text-xs text-[#9a95a8] font-semibold">Sensibilidade do FiveM</span>
             <input
               type="text"
               inputMode="decimal"
-              value={sourceSens}
-              onChange={(e) => setSourceSens(e.target.value)}
-              className="w-full bg-[#000000] border border-[#201f24] text-[#f1ecff] rounded-[9px] py-2.5 px-3 text-sm outline-none focus:border-[#a855f7] transition-colors"
-            />
-          </label>
-
-          <label className="flex flex-col gap-1.5">
-            <span className="text-xs text-[#9a95a8] font-semibold">DPI do mouse</span>
-            <input
-              type="text"
-              inputMode="decimal"
-              value={dpi}
-              onChange={(e) => setDpi(e.target.value)}
+              value={fivemSensi}
+              onChange={(e) => setFivemSensi(e.target.value)}
+              placeholder="Ex: -25"
               className="w-full bg-[#000000] border border-[#201f24] text-[#f1ecff] rounded-[9px] py-2.5 px-3 text-sm outline-none focus:border-[#a855f7] transition-colors"
             />
           </label>
         </div>
 
-        <div className="flex gap-5 mt-4 text-[13px] text-[#9a95a8]">
-          <span>cm/360°: <b className="text-[#f1ecff]">{cm360 ? cm360.toFixed(1) : "—"} cm</b></span>
-          <span>eDPI: <b className="text-[#f1ecff]">{eDpi || "—"}</b></span>
-        </div>
+        {!sensiValid && fivemSensi !== "" && (
+          <p className="text-[#ff6b6b] text-xs mt-3 mb-0">
+            A sensibilidade do FiveM precisa estar entre {FIVEM_SENSI_MIN} e {FIVEM_SENSI_MAX}.
+          </p>
+        )}
       </div>
 
-      <div className="overflow-x-auto border border-[#201f24] rounded-[10px] bg-[#0c0c0e]">
-        <table className="w-full border-collapse text-sm">
-          <thead>
-            <tr>
-              <th className="text-left py-2.5 px-3.5 text-xs text-[#5c5768] font-semibold border-b border-[#201f24]">Jogo</th>
-              <th className="text-left py-2.5 px-3.5 text-xs text-[#5c5768] font-semibold border-b border-[#201f24]">Sensibilidade equivalente</th>
-              <th className="text-left py-2.5 px-3.5 text-xs text-[#5c5768] font-semibold border-b border-[#201f24]"></th>
-            </tr>
-          </thead>
-          <tbody>
-            {results.map((g) => (
-              <tr key={g.id} className="hover:bg-white/[0.02]">
-                <td className="py-3 px-3.5 font-semibold border-b border-[#141316]">{g.name}</td>
-                <td className="py-3 px-3.5 border-b border-[#141316]">
-                  <code className="text-[#c4c8d0] bg-[#000000] border border-[#201f24] rounded-md px-2 py-1">
-                    {g.sens.toFixed(4)}
-                  </code>
-                </td>
-                <td className="py-3 px-3.5 border-b border-[#141316]">
-                  <button
-                    onClick={() => handleCopy(g.id, g.sens)}
-                    className="inline-flex items-center gap-1.5 bg-transparent border border-[#201f24] text-[#9a95a8] rounded-md px-2.5 py-1 text-xs font-semibold cursor-pointer hover:text-[#f1ecff] hover:border-[#a855f7] transition-colors"
-                  >
-                    {copiedId === g.id ? <Check size={13} /> : <Copy size={13} />}
-                    {copiedId === g.id ? "Copiado" : "Copiar"}
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5 flex items-center justify-between gap-4 flex-wrap">
+        <div>
+          <div className="text-xs text-[#9a95a8] font-semibold mb-1">Distância 360° (Aim Lab/Kovaaks)</div>
+          <div className="text-[26px] font-extrabold text-[#f1ecff]">
+            {result !== null ? `${result} cm` : "—"}
+          </div>
+        </div>
+        <button
+          onClick={handleCopy}
+          disabled={result === null}
+          className="inline-flex items-center gap-1.5 bg-transparent border border-[#201f24] text-[#9a95a8] rounded-md px-3 py-1.5 text-xs font-semibold cursor-pointer hover:text-[#f1ecff] hover:border-[#a855f7] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+        >
+          {copied ? <Check size={13} /> : <Copy size={13} />}
+          {copied ? "Copiado" : "Copiar valor"}
+        </button>
       </div>
 
       <p className="text-[#5c5768] text-xs mt-4">
-        Valores de referência baseados em constantes de cada engine ("yaw"), aplicados na fórmula sensibilidade_alvo = sensibilidade_origem × (yaw_origem / yaw_alvo), mantendo o mesmo cm/360°. Ajustes finos por preferência pessoal são normais, e alguns jogos (como Fortnite) usam escalas percentuais que podem variar um pouco na prática.
+        Baseado nos dados reais do Kovaaks: uma tabela de DPI → distância 360° (com sensibilidade 0 no FiveM) é multiplicada por um fator específico da sua sensibilidade do FiveM, com interpolação linear para valores intermediários entre os pontos conhecidos.
       </p>
     </div>
   );
