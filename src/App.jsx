@@ -2260,11 +2260,39 @@ function KovaaksRankBar({ score, rankMaxes, apiRanks }) {
 }
 
 function KovaaksBenchmarkGrid({ onSelect }) {
+  const [filter, setFilter] = useState("");
+  const [customId, setCustomId] = useState("");
+
+  const filtered = KOVAAKS_KNOWN_BENCHMARKS.filter((b) => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return true;
+    return b.label.toLowerCase().includes(q) || b.author.toLowerCase().includes(q);
+  });
+
+  function handleCustomSubmit(e) {
+    e.preventDefault();
+    const id = Number(customId.trim());
+    if (Number.isFinite(id) && id > 0) onSelect(id);
+  }
+
   return (
     <div>
-      <h3 className="text-sm font-bold text-[#f1ecff] mb-3">Escolha um benchmark</h3>
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {KOVAAKS_KNOWN_BENCHMARKS.map((b) => (
+      <div className="flex items-center justify-between gap-3 flex-wrap mb-3">
+        <h3 className="text-sm font-bold text-[#f1ecff] m-0">Escolha um benchmark</h3>
+        <div className="relative">
+          <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#5c5768] pointer-events-none" />
+          <input
+            type="text"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            placeholder="Filtrar por nome ou autor…"
+            className="bg-[#0c0c0e] border border-[#201f24] text-[#f1ecff] rounded-[8px] py-1.5 pl-7 pr-3 text-xs outline-none focus:border-[#a855f7] w-[220px]"
+          />
+        </div>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 mb-3">
+        {filtered.map((b) => (
           <button
             key={b.id}
             onClick={() => onSelect(b.id)}
@@ -2274,6 +2302,47 @@ function KovaaksBenchmarkGrid({ onSelect }) {
             <div className="text-xs text-[#5c5768]">por {b.author}</div>
           </button>
         ))}
+        {filtered.length === 0 && (
+          <div className="col-span-full text-center text-[#5c5768] text-sm py-6">
+            Nenhum benchmark da lista bate com "{filter}".
+          </div>
+        )}
+      </div>
+
+      <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-4">
+        <div className="text-xs font-bold text-[#f1ecff] mb-1">Não achou o benchmark que procura?</div>
+        <p className="text-[11.5px] text-[#5c5768] m-0 mb-3 leading-relaxed">
+          O KovaaK's não tem uma lista pública com todos os benchmarks — mas cada um tem um ID
+          numérico. Pra achar o de um benchmark específico, abra ele em{" "}
+          <a
+            href="https://kovaaks.com/kovaaks/benchmark-tracker"
+            target="_blank"
+            rel="noreferrer"
+            className="text-[#a855f7] hover:underline"
+          >
+            kovaaks.com/kovaaks/benchmark-tracker
+          </a>{" "}
+          e olhe o número no final do link da página (ou abra o DevTools do navegador → aba
+          Network → procure por "player-progress-rank-benchmark" e veja o parâmetro
+          <code className="mx-1 bg-black/40 px-1 rounded">benchmarkId=</code>). Cole o número aqui:
+        </p>
+        <form onSubmit={handleCustomSubmit} className="flex gap-2 flex-wrap">
+          <input
+            type="text"
+            inputMode="numeric"
+            value={customId}
+            onChange={(e) => setCustomId(e.target.value)}
+            placeholder="Ex: 581"
+            className="flex-1 min-w-[140px] bg-[#000000] border border-[#201f24] text-[#f1ecff] rounded-[8px] py-2 px-3 text-sm outline-none focus:border-[#a855f7]"
+          />
+          <button
+            type="submit"
+            disabled={!customId.trim()}
+            className="inline-flex items-center gap-1.5 bg-[#201f24] text-[#f1ecff] rounded-[8px] px-3.5 py-2 text-xs font-semibold cursor-pointer hover:bg-[#2a2830] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            Ver benchmark
+          </button>
+        </form>
       </div>
     </div>
   );
@@ -2347,7 +2416,9 @@ function KovaaksProfileLookup() {
   }
 
   const categories = benchmarkResult?.categories ? Object.entries(benchmarkResult.categories) : [];
-  const selectedBenchmarkLabel = KOVAAKS_KNOWN_BENCHMARKS.find((b) => b.id === selectedBenchmarkId)?.label;
+  const selectedBenchmarkLabel =
+    KOVAAKS_KNOWN_BENCHMARKS.find((b) => b.id === selectedBenchmarkId)?.label ||
+    (selectedBenchmarkId != null ? `Benchmark #${selectedBenchmarkId}` : "");
 
   return (
     <div className="max-w-[980px] mx-auto">
