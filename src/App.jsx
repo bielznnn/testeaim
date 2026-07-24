@@ -1,5 +1,10 @@
 import { useState, useMemo, useEffect, useRef, createContext, useContext } from "react";
-import { Search, X, ChevronRight, Copy, Check, User, Lock, MessageCircle, ArrowRight, ZoomIn, KeyRound, Loader2, ShieldAlert } from "lucide-react";
+import { Search, X, ChevronRight, Copy, Check, User, Lock, MessageCircle, ArrowRight, ZoomIn, KeyRound, Loader2, ShieldAlert, Users, Video, UploadCloud, Clock, AlertTriangle, RefreshCw } from "lucide-react";
+import {
+  RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar,
+  PieChart, Pie, Cell,
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
+} from "recharts";
 import { supabase } from "./lib/supabaseClient";
 import { getDeviceId } from "./lib/fingerprint";
 
@@ -1623,45 +1628,132 @@ const ROTINA_ITEMS = [
   },
 ];
 
+const ROTINA_STORAGE_KEY = "__atk_rotina_step";
+
 function RotinaDiaria() {
+  const [step, setStep] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem(ROTINA_STORAGE_KEY));
+      if (Number.isFinite(saved) && saved >= 1 && saved <= ROTINA_ITEMS.length + 1) return saved;
+    } catch {
+      // localStorage pode estar bloqueado
+    }
+    return 1;
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ROTINA_STORAGE_KEY, String(step));
+    } catch {
+      // ignora se não conseguir persistir
+    }
+  }, [step]);
+
+  function goTo(n) {
+    setStep(Math.min(Math.max(n, 1), ROTINA_ITEMS.length + 1));
+  }
+
+  const total = ROTINA_ITEMS.length;
+  const finished = step > total;
+
   return (
     <div>
       <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5 mb-6">
-        <h2 className="text-[17px] font-bold m-0 mb-1">Rotina</h2>
-        <p className="text-[#5c5768] text-[13px] m-0">
+        <div className="flex items-center justify-between gap-3 flex-wrap mb-1">
+          <h2 className="text-[17px] font-bold m-0">Rotina</h2>
+          <button
+            onClick={() => goTo(1)}
+            className="text-xs font-semibold text-[#9a95a8] hover:text-[#f1ecff] bg-transparent border-none cursor-pointer"
+          >
+            Reiniciar rotina
+          </button>
+        </div>
+        <p className="text-[#5c5768] text-[13px] m-0 mb-3">
           Ordem sugerida de tarefas e desafios pra montar a sua sessão de treino, do aquecimento até o fim do dia.
+          Vá completando na ordem — ao marcar um passo como feito (ou abrir o link do teste), a rotina avança
+          automaticamente pro próximo exercício.
         </p>
+        <div className="h-1.5 rounded-full bg-[#201f24] overflow-hidden">
+          <div
+            className="h-full rounded-full"
+            style={{
+              width: `${(Math.min(step - 1, total) / total) * 100}%`,
+              background: "linear-gradient(90deg, #7c3aed, #c084fc)",
+            }}
+          />
+        </div>
+        <div className="text-[11px] text-[#5c5768] mt-1.5">
+          {finished ? "Rotina concluída" : `Passo ${step} de ${total}`}
+        </div>
       </div>
 
       <div className="flex flex-col gap-3">
-        {ROTINA_ITEMS.map((item) => (
-          <div
-            key={item.n}
-            className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-4 flex gap-3.5"
-          >
+        {ROTINA_ITEMS.map((item) => {
+          const isDone = item.n < step;
+          const isActive = item.n === step;
+          const isLocked = item.n > step;
+          return (
             <div
-              className="flex-shrink-0 w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold"
-              style={{ background: "#a855f729", border: "1px solid #a855f7", color: "#f1ecff" }}
+              key={item.n}
+              className={
+                "bg-[#0c0c0e] border rounded-[10px] p-4 flex gap-3.5 transition-colors " +
+                (isActive ? "border-[#a855f7]" : "border-[#201f24]") +
+                (isLocked ? " opacity-45" : "")
+              }
             >
-              {item.n}
+              <div
+                className="flex-shrink-0 w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold"
+                style={{
+                  background: isDone ? "#22c55e29" : "#a855f729",
+                  border: `1px solid ${isDone ? "#22c55e" : "#a855f7"}`,
+                  color: "#f1ecff",
+                }}
+              >
+                {isDone ? <Check size={14} /> : item.n}
+              </div>
+              <div className="flex flex-col gap-1.5 min-w-0 flex-1">
+                <h3 className="text-[14px] font-bold m-0 text-[#f1ecff]">{item.name}</h3>
+                {(isActive || isDone) && <p className="text-[13px] text-[#c4c8d0] m-0">{item.desc}</p>}
+                {isActive && (
+                  <div className="flex gap-2 flex-wrap items-center mt-1">
+                    {item.link && (
+                      <a
+                        href={item.link}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => goTo(item.n + 1)}
+                        className="inline-flex items-center gap-1.5 self-start bg-[#a855f7]/[0.15] border border-[#a855f7] text-[#f1ecff] rounded-md px-3 py-1.5 text-xs font-semibold no-underline hover:bg-[#a855f7]/[0.25] transition-colors"
+                      >
+                        Abrir teste <ArrowRight size={13} />
+                      </a>
+                    )}
+                    <button
+                      onClick={() => goTo(item.n + 1)}
+                      className="inline-flex items-center gap-1.5 bg-transparent border border-[#201f24] text-[#9a95a8] rounded-md px-3 py-1.5 text-xs font-semibold cursor-pointer hover:text-[#f1ecff] hover:border-[#a855f7] transition-colors"
+                    >
+                      {item.link ? "Já fiz, avançar" : "Concluir e avançar"} <ChevronRight size={13} />
+                    </button>
+                    {item.n > 1 && (
+                      <button
+                        onClick={() => goTo(item.n - 1)}
+                        className="bg-transparent border-none text-[#5c5768] text-xs font-semibold cursor-pointer hover:text-[#f1ecff]"
+                      >
+                        Voltar
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
-            <div className="flex flex-col gap-1.5 min-w-0">
-              <h3 className="text-[14px] font-bold m-0 text-[#f1ecff]">{item.name}</h3>
-              <p className="text-[13px] text-[#c4c8d0] m-0">{item.desc}</p>
-              {item.link && (
-                <a
-                  href={item.link}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 self-start mt-1 bg-[#a855f7]/[0.15] border border-[#a855f7] text-[#f1ecff] rounded-md px-3 py-1.5 text-xs font-semibold no-underline hover:bg-[#a855f7]/[0.25] transition-colors"
-                >
-                  Abrir teste <ArrowRight size={13} />
-                </a>
-              )}
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
+
+      {finished && (
+        <div className="text-center text-[#c4c8d0] py-8 text-sm">
+          Rotina concluída 🎉 — clique em "Reiniciar rotina" pra começar de novo amanhã.
+        </div>
+      )}
     </div>
   );
 }
@@ -2010,6 +2102,379 @@ function AccelTools() {
   );
 }
 
+// Grupo de opções em formato de "pill buttons", reutilizado pelos geradores
+// (RawAccel/InterAccel e Sensibilidade FiveM) pra montar os questionários.
+function ChoiceGroup({ label, options, value, onChange, columns }) {
+  return (
+    <label className="flex flex-col gap-1.5">
+      <span className="text-xs text-[#9a95a8] font-semibold">{label}</span>
+      <div className={"grid gap-2 " + (columns ? `grid-cols-${columns}` : "flex flex-wrap")}>
+        {options.map((opt) => (
+          <button
+            key={opt.value}
+            type="button"
+            onClick={() => onChange(opt.value)}
+            className={
+              "border rounded-full px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors " +
+              (value === opt.value
+                ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
+                : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
+            }
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+    </label>
+  );
+}
+
+// Card genérico usado pelos geradores pra mostrar cada parâmetro calculado
+// junto de uma explicação curta do que ele faz.
+function ConfigParamRow({ label, value, note }) {
+  return (
+    <div className="flex items-start justify-between gap-4 py-2.5 border-b border-[#201f24] last:border-b-0">
+      <div>
+        <div className="text-[13px] font-semibold text-[#f1ecff]">{label}</div>
+        {note && <div className="text-[11.5px] text-[#5c5768] mt-0.5">{note}</div>}
+      </div>
+      <div className="text-[13px] font-bold text-[#c084fc] whitespace-nowrap">{value}</div>
+    </div>
+  );
+}
+
+// ----------------------------------------------------------------------------
+// Gerador de config — RawAccel
+//
+// Lógica baseada no guia oficial do RawAccel (github.com/RawAccelOfficial):
+// - "Linear" com growth base baixo é o ponto de partida mais seguro pra quem
+//   quer manter consistência no tracking (curva previsível, sem "surpresas").
+// - "Natural"/"Motivity" (decay rate) dá uma curva que suaviza a transição,
+//   bom pra quem quer uma mistura de tracking com flicks (não é tão abrupta
+//   quanto o Jump, nem tão "reta" quanto o Linear).
+// - "Jump" dá um salto de sensibilidade acima de um certo input speed, ótimo
+//   pra quem quer flicks mais rápidos sem alterar a sensação em mira lenta
+//   (tracking/micro-ajustes ficam intocados abaixo do threshold).
+// - O "cap" (limite) evita que a aceleração continue crescendo pra sempre e
+//   quebre o controle em movimentos muito rápidos.
+// - O "input offset" atrasa o início da aceleração — quanto maior, mais
+//   "zona morta" de precisão você tem em mira lenta antes da curva começar.
+// ----------------------------------------------------------------------------
+function computeRawAccelConfig({ focus, sensLevel, dpi, polling, aggressiveness, offsetPref }) {
+  const aggr = { sutil: 0.6, moderado: 1, agressivo: 1.5 }[aggressiveness] || 1;
+  const dpiNum = Number(dpi) || 800;
+
+  let mode = "Linear";
+  let growthLabel = "Growth Base (Acceleration)";
+  let growth = 0.015 * aggr;
+  let capValue = 1.3 + 0.2 * aggr;
+
+  if (focus === "flick") {
+    mode = "Jump";
+    growth = 0.06 * aggr;
+    capValue = 2.0 + 0.6 * aggr;
+  } else if (focus === "hibrido") {
+    mode = "Natural";
+    growthLabel = "Decay Rate (Acceleration)";
+    growth = 0.05 * aggr;
+    capValue = 1.6 + 0.4 * aggr;
+  }
+
+  if (sensLevel === "alta") capValue *= 0.85;
+  if (sensLevel === "baixa") capValue *= 1.1;
+
+  const inputOffset = offsetPref === "depois" ? Math.round(6 + 6 * aggr) : 0;
+
+  return {
+    mode,
+    growthLabel,
+    growth: Number(growth.toFixed(3)),
+    capType: "Output",
+    capValue: Number(capValue.toFixed(2)),
+    inputOffset,
+    sensMultiplier: 1.0,
+    gain: focus !== "flick",
+    dpi: dpiNum,
+    polling,
+  };
+}
+
+function RawAccelGenerator() {
+  const [focus, setFocus] = useState("tracking");
+  const [sensLevel, setSensLevel] = useState("media");
+  const [dpi, setDpi] = useState("800");
+  const [polling, setPolling] = useState("1000");
+  const [aggressiveness, setAggressiveness] = useState("moderado");
+  const [offsetPref, setOffsetPref] = useState("logo");
+
+  const cfg = useMemo(
+    () => computeRawAccelConfig({ focus, sensLevel, dpi, polling, aggressiveness, offsetPref }),
+    [focus, sensLevel, dpi, polling, aggressiveness, offsetPref]
+  );
+
+  const summaryText =
+    `RawAccel — config gerada\n` +
+    `Curve Type: ${cfg.mode}\n` +
+    `Sens Multiplier: ${cfg.sensMultiplier}\n` +
+    `Gain: ${cfg.gain ? "On" : "Off"}\n` +
+    `${cfg.growthLabel}: ${cfg.growth}\n` +
+    `Cap Type: ${cfg.capType}\n` +
+    `Cap: ${cfg.capValue}\n` +
+    `Input Offset: ${cfg.inputOffset}\n` +
+    `DPI: ${cfg.dpi} | Polling: ${cfg.polling}Hz`;
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5 flex flex-col gap-4">
+        <ChoiceGroup
+          label="Qual seu foco principal?"
+          value={focus}
+          onChange={setFocus}
+          options={[
+            { value: "tracking", label: "Tracking / precisão" },
+            { value: "flick", label: "Flicking" },
+            { value: "hibrido", label: "Híbrido" },
+          ]}
+        />
+        <ChoiceGroup
+          label="Como é sua sensibilidade atual?"
+          value={sensLevel}
+          onChange={setSensLevel}
+          options={[
+            { value: "baixa", label: "Baixa" },
+            { value: "media", label: "Média" },
+            { value: "alta", label: "Alta" },
+          ]}
+        />
+        <ChoiceGroup
+          label="Quanto de boost você quer em movimentos rápidos?"
+          value={aggressiveness}
+          onChange={setAggressiveness}
+          options={[
+            { value: "sutil", label: "Sutil" },
+            { value: "moderado", label: "Moderado" },
+            { value: "agressivo", label: "Agressivo" },
+          ]}
+        />
+        <ChoiceGroup
+          label="Quando a aceleração deve começar a agir?"
+          value={offsetPref}
+          onChange={setOffsetPref}
+          options={[
+            { value: "logo", label: "Logo de cara" },
+            { value: "depois", label: "Só depois de um offset (mais precisão no lento)" },
+          ]}
+        />
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="flex flex-col gap-1.5">
+            <span className="text-xs text-[#9a95a8] font-semibold">DPI do mouse</span>
+            <input
+              type="number"
+              value={dpi}
+              onChange={(e) => setDpi(e.target.value)}
+              className="bg-[#000000] border border-[#201f24] text-[#f1ecff] rounded-[9px] py-2 px-3 text-sm outline-none focus:border-[#a855f7]"
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-xs text-[#9a95a8] font-semibold">Polling rate</span>
+            <select
+              value={polling}
+              onChange={(e) => setPolling(e.target.value)}
+              className="bg-[#000000] border border-[#201f24] text-[#f1ecff] rounded-[9px] py-2 px-3 text-sm outline-none focus:border-[#a855f7]"
+            >
+              {["500", "1000", "2000", "4000", "8000"].map((p) => (
+                <option key={p} value={p}>{p} Hz</option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5 flex flex-col">
+        <div className="flex items-center justify-between mb-2">
+          <h3 className="text-sm font-bold text-[#f1ecff] m-0">Sua config gerada</h3>
+          <CopyButton code={summaryText} />
+        </div>
+        <ConfigParamRow label="Curve Type" value={cfg.mode} note="O tipo de curva de aceleração no RawAccel." />
+        <ConfigParamRow label="Sens Multiplier" value={cfg.sensMultiplier} note="Mantém sua sensibilidade base intacta; a curva faz o resto." />
+        <ConfigParamRow label="Gain" value={cfg.gain ? "On" : "Off"} note="Suaviza a transição pro cap em vez de um corte abrupto." />
+        <ConfigParamRow label={cfg.growthLabel} value={cfg.growth} note="Quão rápido a sensibilidade cresce com a velocidade do movimento." />
+        <ConfigParamRow label="Cap Type" value={cfg.capType} note="Limita pelo resultado final (sensibilidade de saída)." />
+        <ConfigParamRow label="Cap" value={`${cfg.capValue}x`} note="Sensibilidade máxima que a curva pode atingir num flick rápido." />
+        <ConfigParamRow label="Input Offset" value={cfg.inputOffset} note="Velocidade mínima de input antes da aceleração começar a agir." />
+        <p className="text-[11px] text-[#5c5768] mt-3 leading-relaxed">
+          Abra o RawAccel, cole esses valores nos campos correspondentes e teste primeiro no desktop
+          (movimentos lentos e flicks) antes de levar pro jogo. Ajuste fino: se sentir "carro andando sozinho"
+          no tracking, reduza o {cfg.growthLabel.split(" ")[0]}; se os flicks ainda estiverem curtos, suba o Cap.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+// ----------------------------------------------------------------------------
+// Gerador de config — InterAccel
+//
+// InterAccel (driver da Interception, criado pelo KovaaK/povohat) tem só 3
+// modos: "Original" (power curve: sens += (rate*accel)^power), "Natural"
+// (decaimento exponencial, mais suave) e "Natural Log" (crescimento
+// logarítmico, ótimo pra manter precisão em baixa velocidade sem perder
+// muito no topo). Importante: por usar o driver Interception, vários
+// anticheats (Vanguard, EasyAntiCheat em alguns jogos) bloqueiam ou banem o
+// uso dele — hoje a comunidade recomenda RawAccel pra jogos competitivos e
+// deixa o InterAccel só pra treino isolado (aim trainers/desktop).
+// ----------------------------------------------------------------------------
+function computeInterAccelConfig({ focus, aggressiveness, offsetPref }) {
+  const aggr = { sutil: 0.6, moderado: 1, agressivo: 1.5 }[aggressiveness] || 1;
+
+  let mode = "Natural Log";
+  let accel = 0.15 * aggr;
+  let power = null;
+  let sensCap = 1.3 + 0.2 * aggr;
+
+  if (focus === "flick") {
+    mode = "Original (power)";
+    accel = 0.02 * aggr;
+    power = 2;
+    sensCap = 2.0 + 0.6 * aggr;
+  } else if (focus === "hibrido") {
+    mode = "Natural (Taunty)";
+    accel = 0.08 * aggr;
+    sensCap = 1.6 + 0.4 * aggr;
+  }
+
+  const offset = offsetPref === "depois" ? Math.round(6 + 6 * aggr) : 0;
+
+  return {
+    mode,
+    accel: Number(accel.toFixed(3)),
+    power,
+    sensCap: Number(sensCap.toFixed(2)),
+    offset,
+    postScale: 1.0,
+  };
+}
+
+function InterAccelGenerator() {
+  const [focus, setFocus] = useState("tracking");
+  const [aggressiveness, setAggressiveness] = useState("moderado");
+  const [offsetPref, setOffsetPref] = useState("logo");
+
+  const cfg = useMemo(
+    () => computeInterAccelConfig({ focus, aggressiveness, offsetPref }),
+    [focus, aggressiveness, offsetPref]
+  );
+
+  const summaryText =
+    `InterAccel — config gerada\n` +
+    `Mode: ${cfg.mode}\n` +
+    `Post-Scale X/Y: ${cfg.postScale}\n` +
+    `Acceleration: ${cfg.accel}\n` +
+    (cfg.power ? `Power: ${cfg.power}\n` : "") +
+    `Sensitivity Cap: ${cfg.sensCap}\n` +
+    `Offset: ${cfg.offset}`;
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5 flex flex-col gap-4">
+        <div className="flex items-start gap-2.5 bg-[#2a1414] border border-[#5c2323] text-[#ff9a9a] rounded-[10px] px-4 py-3 text-xs">
+          <ShieldAlert size={15} className="flex-shrink-0 mt-0.5" />
+          O InterAccel usa o driver Interception, que é bloqueado/banido por alguns anticheats
+          (ex: Vanguard). Use só em jogos sem anticheat restritivo ou pra treino no desktop —
+          pra jogos competitivos com anticheat, prefira o RawAccel.
+        </div>
+        <ChoiceGroup
+          label="Qual seu foco principal?"
+          value={focus}
+          onChange={setFocus}
+          options={[
+            { value: "tracking", label: "Tracking / precisão" },
+            { value: "flick", label: "Flicking" },
+            { value: "hibrido", label: "Híbrido" },
+          ]}
+        />
+        <ChoiceGroup
+          label="Quanto de boost você quer em movimentos rápidos?"
+          value={aggressiveness}
+          onChange={setAggressiveness}
+          options={[
+            { value: "sutil", label: "Sutil" },
+            { value: "moderado", label: "Moderado" },
+            { value: "agressivo", label: "Agressivo" },
+          ]}
+        />
+        <ChoiceGroup
+          label="Quando a aceleração deve começar a agir?"
+          value={offsetPref}
+          onChange={setOffsetPref}
+          options={[
+            { value: "logo", label: "Logo de cara" },
+            { value: "depois", label: "Só depois de um offset" },
+          ]}
+        />
+      </div>
+
+      <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5 flex flex-col">
+        <div className="flex items-center justify-between mb-2">
+          <h3 className="text-sm font-bold text-[#f1ecff] m-0">Sua config gerada</h3>
+          <CopyButton code={summaryText} />
+        </div>
+        <ConfigParamRow label="Mode" value={cfg.mode} note="Curva de aceleração usada pelo InterAccel." />
+        <ConfigParamRow label="Post-Scale X/Y" value={cfg.postScale} note="Multiplicador de sensibilidade base, aplicado antes da curva." />
+        <ConfigParamRow label="Acceleration" value={cfg.accel} note="Controla quão rápido a sensibilidade sobe com a velocidade do mouse." />
+        {cfg.power && <ConfigParamRow label="Power" value={cfg.power} note="Expoente da curva no modo Original — quanto maior, mais agressiva." />}
+        <ConfigParamRow label="Sensitivity Cap" value={`${cfg.sensCap}x`} note="Limite máximo de multiplicador de sensibilidade." />
+        <ConfigParamRow label="Offset" value={cfg.offset} note="Velocidade mínima antes da curva começar a agir." />
+        <p className="text-[11px] text-[#5c5768] mt-3 leading-relaxed">
+          No InterGUI, abra o menu de configuração manual e insira esses valores. Teste com
+          "FancyOutput" no console (veja o README do InterAccel) se quiser ver os números em
+          tempo real enquanto mira.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function AccelConfigGenerator() {
+  const [tab, setTab] = useState("rawaccel");
+
+  return (
+    <div>
+      <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5 mb-6">
+        <h2 className="text-[17px] font-bold m-0 mb-1">Gerador de Config — RawAccel / InterAccel</h2>
+        <p className="text-[#5c5768] text-[13px] m-0">
+          Responda algumas perguntas sobre seu estilo de jogo e a gente monta uma config inicial de
+          aceleração de mouse pra você testar e ajustar. Cada categoria (RawAccel e InterAccel) tem
+          sua própria lógica e parâmetros.
+        </p>
+      </div>
+
+      <div className="flex gap-0.5 bg-[#0c0c0e] border border-[#201f24] rounded-[9px] p-0.5 mb-5 w-fit">
+        <button
+          onClick={() => setTab("rawaccel")}
+          className={
+            "border-none px-4 py-2 rounded-md text-[13px] font-semibold cursor-pointer transition-colors " +
+            (tab === "rawaccel" ? "bg-[#201f24] text-[#f1ecff]" : "bg-transparent text-[#9a95a8]")
+          }
+        >
+          RawAccel
+        </button>
+        <button
+          onClick={() => setTab("interaccel")}
+          className={
+            "border-none px-4 py-2 rounded-md text-[13px] font-semibold cursor-pointer transition-colors " +
+            (tab === "interaccel" ? "bg-[#201f24] text-[#f1ecff]" : "bg-transparent text-[#9a95a8]")
+          }
+        >
+          InterAccel
+        </button>
+      </div>
+
+      {tab === "rawaccel" ? <RawAccelGenerator /> : <InterAccelGenerator />}
+    </div>
+  );
+}
+
 function ThemesResources() {
   return (
     <div>
@@ -2163,6 +2628,131 @@ function SensitivityConverter() {
   );
 }
 
+// ----------------------------------------------------------------------------
+// Gerador de Sensibilidade — FiveM
+//
+// Diferente do conversor acima (que traduz uma sensi que você já usa no
+// FiveM pra uma distância 360° equivalente), esse gerador parte do zero: faz
+// perguntas sobre o seu estilo de jogo e sugere uma sensibilidade do FiveM
+// pra você testar, usando a mesma tabela real de DPI → distância 360° e o
+// fator de sensibilidade do FiveM (MULTIPLICATION_FACTORS/interpolateFactor)
+// já usados no conversor — só que de trás pra frente: a partir de uma
+// distância 360° alvo (cm), procura a sensibilidade do FiveM mais próxima
+// que produz essa distância no seu DPI.
+//
+// As distâncias-alvo seguem o consenso comum de aim training: sensibilidades
+// mais baixas (maior cm/360, mais movimento físico) favorecem tracking e
+// controle fino; sensibilidades mais altas (menor cm/360) favorecem flicks
+// e giros rápidos. "Híbrido" fica no meio do caminho.
+// ----------------------------------------------------------------------------
+const FIVEM_TARGET_CM = {
+  tracking: { baixa: 52, media: 38, alta: 28 },
+  flick: { baixa: 42, media: 30, alta: 20 },
+  hibrido: { baixa: 47, media: 34, alta: 24 },
+};
+
+function findFivemSensiForDistance(dpi, targetCm) {
+  let best = null;
+  let bestDiff = Infinity;
+  for (let s = FIVEM_SENSI_MIN; s <= FIVEM_SENSI_MAX; s += 0.5) {
+    const dist = calcularDistanceFiveM(dpi, s);
+    if (dist === null) continue;
+    const diff = Math.abs(dist - targetCm);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = s;
+    }
+  }
+  return best;
+}
+
+function FiveMSensitivityGenerator() {
+  const [dpi, setDpi] = useState("800");
+  const [focus, setFocus] = useState("tracking");
+  const [sensLevel, setSensLevel] = useState("media");
+
+  const dpiNum = Number(dpi);
+
+  const result = useMemo(() => {
+    if (!DPI_DISTANCE_TABLE[dpiNum]) return null;
+    const targetCm = FIVEM_TARGET_CM[focus][sensLevel];
+    const sensi = findFivemSensiForDistance(dpiNum, targetCm);
+    if (sensi === null) return null;
+    const actualCm = calcularDistanceFiveM(dpiNum, sensi);
+    return { targetCm, sensi, actualCm };
+  }, [dpiNum, focus, sensLevel]);
+
+  return (
+    <div>
+      <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5 mb-6">
+        <h2 className="text-[17px] font-bold m-0 mb-1">Gerador de Sensibilidade — FiveM</h2>
+        <p className="text-[#5c5768] text-[13px] m-0">
+          Responda o que você busca no jogo e a gente sugere uma sensibilidade do FiveM pra testar,
+          baseada na mesma tabela real de distância 360° usada no conversor.
+        </p>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5 flex flex-col gap-4">
+          <label className="flex flex-col gap-1.5">
+            <span className="text-xs text-[#9a95a8] font-semibold">DPI do mouse</span>
+            <select
+              value={DPI_DISTANCE_TABLE[dpiNum] !== undefined ? dpiNum : ""}
+              onChange={(e) => setDpi(e.target.value)}
+              className="w-full bg-[#000000] border border-[#201f24] text-[#f1ecff] rounded-[9px] py-2.5 px-3 text-sm outline-none focus:border-[#a855f7] transition-colors"
+            >
+              <option value="" disabled>Selecione o DPI</option>
+              {FIVEM_VALID_DPIS.map((d) => (
+                <option key={d} value={d}>{d}</option>
+              ))}
+            </select>
+          </label>
+          <ChoiceGroup
+            label="Qual seu foco principal?"
+            value={focus}
+            onChange={setFocus}
+            options={[
+              { value: "tracking", label: "Tracking" },
+              { value: "flick", label: "Flick" },
+              { value: "hibrido", label: "Híbrido" },
+            ]}
+          />
+          <ChoiceGroup
+            label="Prefere sensibilidade mais baixa ou mais alta?"
+            value={sensLevel}
+            onChange={setSensLevel}
+            options={[
+              { value: "baixa", label: "Baixa (mais mira física)" },
+              { value: "media", label: "Média" },
+              { value: "alta", label: "Alta (mais rápida)" },
+            ]}
+          />
+        </div>
+
+        <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5 flex flex-col items-center justify-center text-center gap-2">
+          <div className="text-xs text-[#9a95a8] font-semibold">Sensibilidade sugerida (FiveM)</div>
+          <div className="text-[32px] font-extrabold text-[#f1ecff]">
+            {result ? result.sensi : "—"}
+          </div>
+          {result && (
+            <>
+              <div className="text-xs text-[#5c5768]">
+                ≈ {result.actualCm} cm/360° (alvo: {result.targetCm} cm)
+              </div>
+              <CopyButton code={String(result.sensi)} />
+            </>
+          )}
+          <p className="text-[11px] text-[#5c5768] mt-2 leading-relaxed">
+            Comece com esse valor e ajuste pra cima ou pra baixo aos poucos — o número é um ponto
+            de partida calculado, não uma regra fixa. O que importa é conseguir alcançar todos os
+            cantos da tela sem levantar o mouse e ainda manter controle nos ajustes finos.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ============================================================================
 // Consultar Perfil — busca resultados reais do KovaaK's a partir do link
 // da Steam do usuário, via a Edge Function "kovaaks-lookup" (Supabase).
@@ -2174,20 +2764,88 @@ function SensitivityConverter() {
 // própria API do KovaaK's devolve.
 // ============================================================================
 
-// Lista de benchmarks reais — IDs e nomes confirmados a partir de respostas
-// reais da API do KovaaK's (não são inventados). Para adicionar mais, basta
-// incluir { id, label, author } aqui.
-const KOVAAKS_KNOWN_BENCHMARKS = [
-  { id: 84, label: "AIMERZ+ EASY S1", author: "wa11p1per the creator" },
-  { id: 90, label: "AIMERZ+ HARD S1", author: "wa11p1per the creator" },
-  { id: 71, label: "Temeski Tracking V2", author: "Temeski" },
-  { id: 150, label: "Temeski Movement Tracking 4", author: "Temeski" },
-  { id: 164, label: "Simple Tracking", author: "星川みつき" },
-  { id: 194, label: "Shimmy Static Benchmarks", author: "shimmy" },
-  { id: 227, label: "TSK Benchmarks", author: "tsk" },
-  { id: 235, label: "Voltaic Benchmarks INT S4", author: "Shishigami" },
-  { id: 85, label: "e1se Tracking", author: "DrUninstall" },
-  { id: 138, label: "Mariflax Benchmarks", author: "MariFlax" },
+// Lista fixa de benchmarks pré-definidos, organizada por categoria (a mesma
+// organização usada na planilha de referência). Cada categoria tem seus
+// benchmarks com { id, label }; o id é o benchmarkId real usado pela API do
+// KovaaK's para buscar o progresso do jogador.
+const KOVAAKS_BENCHMARKS_BY_CATEGORY = [
+  {
+    category: "Tracking",
+    benchmarks: [
+      { id: 595, label: "Aimerz+ Precise Tracking" },
+      { id: 730, label: "Aimerz+ Reactive Tracking" },
+      { id: 2531, label: "cA Ground Tracking S1" },
+      { id: 977, label: "Ground Track DOJO 道場" },
+      { id: 880, label: "Pasu Track DOJO 道場" },
+    ],
+  },
+  {
+    category: "Static",
+    benchmarks: [
+      { id: 819, label: "Aimerz+ Static Clicking" },
+      { id: 535, label: "cA Static S1" },
+    ],
+  },
+  {
+    category: "Clicking",
+    benchmarks: [
+      { id: 918, label: "Stellar - Speed Clicking Benchmarks" },
+      { id: 582, label: "Aimerz+ Dynamic Clicking" },
+      { id: 819, label: "Aimerz+ Static Clicking" },
+    ],
+  },
+  {
+    category: "Precise",
+    benchmarks: [
+      { id: 593, label: "Aimerz+ Precise Tracking" },
+    ],
+  },
+  {
+    category: "Smooth",
+    benchmarks: [
+      { id: 1908, label: "xyz Smoothness" },
+      { id: 2450, label: "xyz Smoothness V2" },
+    ],
+  },
+  {
+    category: "Ground",
+    benchmarks: [
+      { id: 2531, label: "cA Ground Tracking S1" },
+      { id: 977, label: "Ground Track DOJO 道場" },
+      { id: 962, label: "Jade Palace Ground" },
+    ],
+  },
+  {
+    category: "Micro",
+    benchmarks: [
+      { id: 550, label: "Anima Micro v1" },
+      { id: 615, label: "Anima Micro v2" },
+    ],
+  },
+  {
+    category: "Reactive",
+    benchmarks: [
+      { id: 730, label: "Aimerz+ Reactive Tracking" },
+    ],
+  },
+  {
+    category: "Dynamic",
+    benchmarks: [
+      { id: 582, label: "Aimerz+ Dynamic Clicking" },
+    ],
+  },
+  {
+    category: "Evasive",
+    benchmarks: [
+      { id: 596, label: "Aimerz+ Evasive Switching" },
+    ],
+  },
+  {
+    category: "Switching",
+    benchmarks: [
+      { id: 596, label: "Aimerz+ Evasive Switching" },
+    ],
+  },
 ];
 
 // Ranks padrão do KovaaK's (No Rank + 19 tiers), na ordem que a própria API
@@ -2202,8 +2860,26 @@ const KOVAAKS_DEFAULT_RANK_NAMES = [
   "Grandmaster",
 ];
 
+// Alguns cenários (tipicamente os que medem "Precisão"/tracking em certos
+// benchmarks) devolvem o campo "score" inflado em exatamente x100 pela API
+// do KovaaK's (ex: 169200 em vez de 1692), enquanto o "rank_maxes" desse
+// mesmo cenário vem correto. Detectamos isso comparando a magnitude do score
+// com o maior threshold: se o score for muito maior que o topo dos ranks
+// (coisa que só acontece quando ele veio inflado — ninguém passa 15x+ o
+// corte máximo), dividimos por 100 antes de usar em qualquer lugar.
+function normalizeScenarioScore(rawScore, rankMaxes) {
+  const s = Number(rawScore) || 0;
+  const maxThreshold = Array.isArray(rankMaxes) && rankMaxes.length
+    ? rankMaxes[rankMaxes.length - 1]
+    : null;
+  if (maxThreshold && maxThreshold > 0 && s > maxThreshold * 15) {
+    return s / 100;
+  }
+  return s;
+}
+
 function getScenarioRankInfo(score, rankMaxes, apiRanks) {
-  const s = Number(score) || 0;
+  const s = normalizeScenarioScore(score, rankMaxes);
   if (!Array.isArray(rankMaxes) || rankMaxes.length === 0) return null;
 
   let tierIdx = 0;
@@ -2229,6 +2905,7 @@ function getScenarioRankInfo(score, rankMaxes, apiRanks) {
     color: colors[tierIdx] || "#a855f7",
     pct,
     isMax: tierIdx >= rankMaxes.length,
+    displayScore: s,
   };
 }
 
@@ -2259,25 +2936,237 @@ function KovaaksRankBar({ score, rankMaxes, apiRanks }) {
   );
 }
 
-function KovaaksBenchmarkGrid({ onSelect }) {
-  const [filter, setFilter] = useState("");
-  const [customId, setCustomId] = useState("");
+// Extrai a lista de nomes/cores de tier (sem o "No Rank" inicial) a partir do
+// que a API devolve pro benchmark, com fallback pro sistema padrão de ranks.
+function getTierList(apiRanks) {
+  if (Array.isArray(apiRanks) && apiRanks.length > 1) {
+    return apiRanks.slice(1).map((r, i) => ({
+      name: r?.name || `Tier ${i + 1}`,
+      color: r?.color && r.color.trim() ? r.color : "#a855f7",
+    }));
+  }
+  return KOVAAKS_DEFAULT_RANK_NAMES.slice(1).map((n) => ({ name: n, color: "#a855f7" }));
+}
 
-  const filtered = KOVAAKS_KNOWN_BENCHMARKS.filter((b) => {
-    const q = filter.trim().toLowerCase();
-    if (!q) return true;
-    return b.label.toLowerCase().includes(q) || b.author.toLowerCase().includes(q);
+// Tabela de cenários com uma coluna por tier de rank (Bronze/Silver/Gold/...),
+// com uma barrinha de progresso desenhada dentro da coluna correspondente ao
+// tier atual do jogador — no estilo da tabela "SCENARIO / SCORE / BRONZE /
+// SILVER / GOLD / ..." do KovaaK's Benchmark Tracker.
+function KovaaksScenarioTable({ scenarios, apiRanks }) {
+  const entries = Object.entries(scenarios || {});
+  if (entries.length === 0) return null;
+
+  const maxCols = entries.reduce((m, [, sc]) => Math.max(m, (sc.rank_maxes || []).length), 0);
+  const tierList = getTierList(apiRanks).slice(0, maxCols);
+
+  return (
+    <div className="overflow-x-auto border border-[#201f24] rounded-[10px] bg-[#0c0c0e]">
+      <table className="w-full border-collapse text-sm">
+        <thead>
+          <tr>
+            <th className="text-left py-2.5 px-3.5 text-[11px] text-[#5c5768] font-bold uppercase tracking-wide border-b border-[#201f24]">Scenario</th>
+            <th className="text-left py-2.5 px-3.5 text-[11px] text-[#5c5768] font-bold uppercase tracking-wide border-b border-[#201f24]">Score</th>
+            {tierList.map((t) => (
+              <th
+                key={t.name}
+                className="text-left py-2.5 px-3.5 text-[11px] font-bold uppercase tracking-wide border-b border-[#201f24]"
+                style={{ color: t.color }}
+              >
+                {t.name}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {entries.map(([scName, sc]) => {
+            const rankMaxes = sc.rank_maxes || [];
+            const info = getScenarioRankInfo(sc.score, rankMaxes, apiRanks);
+            const achievedIdx = info
+              ? tierList.findIndex((t) => t.name === info.name)
+              : -1;
+            return (
+              <tr key={scName} className="border-b border-[#201f24] last:border-0">
+                <td className="py-2.5 px-3.5 font-semibold text-[#f1ecff] whitespace-nowrap">{scName}</td>
+                <td className="py-2.5 px-3.5 text-[#c4c8d0] whitespace-nowrap">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-bold">
+                      {(info ? info.displayScore : normalizeScenarioScore(sc.score, rankMaxes)).toLocaleString("pt-BR", { maximumFractionDigits: 2 })}
+                    </span>
+                    {info && !info.isMax && (
+                      <span className="text-[10.5px] text-[#5c5768]">{info.pct.toFixed(0)}%</span>
+                    )}
+                  </div>
+                </td>
+                {tierList.map((t, i) => {
+                  const threshold = rankMaxes[i];
+                  const isAchievedCol = i === achievedIdx;
+                  return (
+                    <td key={t.name} className="py-2.5 px-3.5 relative min-w-[70px]">
+                      {isAchievedCol && info ? (
+                        <div className="relative h-6 rounded-md overflow-hidden bg-[#201f24]">
+                          <div
+                            className="absolute inset-y-0 left-0 rounded-md"
+                            style={{
+                              width: `${Math.max(6, info.pct)}%`,
+                              background: `linear-gradient(90deg, ${t.color}cc, ${t.color}66)`,
+                            }}
+                          />
+                          <span className="relative z-10 flex items-center justify-center h-full text-[11px] font-bold text-[#f1ecff]">
+                            {threshold ?? "—"}
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="text-[#5c5768] text-[12.5px]">{threshold ?? "—"}</span>
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// Radar chart por subcategoria/cenário: mostra o índice do tier alcançado em
+// cada eixo, no estilo do "Radar Chart" do Benchmark Tracker.
+function KovaaksCategoryRadar({ scenarios, apiRanks }) {
+  const entries = Object.entries(scenarios || {});
+  if (entries.length === 0) return null;
+  const tierList = getTierList(apiRanks);
+
+  const data = entries.map(([scName, sc]) => {
+    const rankMaxes = sc.rank_maxes || [];
+    const info = getScenarioRankInfo(sc.score, rankMaxes, apiRanks);
+    const idx = info ? Math.max(0, tierList.findIndex((t) => t.name === info.name) + 1) : 0;
+    return { scenario: scName, tier: idx };
   });
 
-  function handleCustomSubmit(e) {
-    e.preventDefault();
-    const id = Number(customId.trim());
-    if (Number.isFinite(id) && id > 0) onSelect(id);
+  return (
+    <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-4">
+      <h4 className="text-sm font-bold text-[#f1ecff] m-0 mb-2">Radar Chart</h4>
+      <ResponsiveContainer width="100%" height={320}>
+        <RadarChart data={data} outerRadius="70%">
+          <PolarGrid stroke="#201f24" />
+          <PolarAngleAxis dataKey="scenario" tick={{ fill: "#9a95a8", fontSize: 10 }} />
+          <PolarRadiusAxis
+            domain={[0, tierList.length]}
+            tick={{ fill: "#5c5768", fontSize: 9 }}
+            tickFormatter={(v) => tierList[v - 1]?.name || (v === 0 ? "No Rank" : "")}
+          />
+          <Radar dataKey="tier" stroke="#a855f7" fill="#a855f7" fillOpacity={0.35} />
+          <Tooltip
+            contentStyle={{ background: "#0c0c0e", border: "1px solid #201f24", borderRadius: 8, fontSize: 12 }}
+            formatter={(v) => tierList[v - 1]?.name || "No Rank"}
+          />
+        </RadarChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+// Donut com a contagem de cenários por tier alcançado + barra com o tier de
+// cada cenário — no estilo "Rank Distribution" + "Rank Performance".
+function KovaaksRankDistribution({ scenarios, apiRanks }) {
+  const entries = Object.entries(scenarios || {});
+  if (entries.length === 0) return null;
+  const tierList = getTierList(apiRanks);
+
+  const counts = tierList.map((t) => ({ name: t.name, color: t.color, value: 0 }));
+  const barData = [];
+  for (const [scName, sc] of entries) {
+    const rankMaxes = sc.rank_maxes || [];
+    const info = getScenarioRankInfo(sc.score, rankMaxes, apiRanks);
+    const idx = info ? tierList.findIndex((t) => t.name === info.name) : -1;
+    if (idx >= 0) counts[idx].value += 1;
+    barData.push({ scenario: scName, tier: idx + 1, color: idx >= 0 ? tierList[idx].color : "#5c5768" });
   }
+  const nonZero = counts.filter((c) => c.value > 0);
+  const total = entries.length;
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-4">
+        <h4 className="text-sm font-bold text-[#f1ecff] m-0 mb-2">Rank Distribution</h4>
+        <div className="flex items-center gap-4">
+          <ResponsiveContainer width={180} height={180}>
+            <PieChart>
+              <Pie
+                data={nonZero.length ? nonZero : [{ name: "—", value: 1, color: "#201f24" }]}
+                dataKey="value"
+                nameKey="name"
+                innerRadius={55}
+                outerRadius={85}
+                paddingAngle={nonZero.length > 1 ? 3 : 0}
+                stroke="none"
+              >
+                {(nonZero.length ? nonZero : [{ color: "#201f24" }]).map((c, i) => (
+                  <Cell key={i} fill={c.color} />
+                ))}
+              </Pie>
+              <Tooltip contentStyle={{ background: "#0c0c0e", border: "1px solid #201f24", borderRadius: 8, fontSize: 12 }} />
+            </PieChart>
+          </ResponsiveContainer>
+          <div className="flex-1 flex flex-col gap-1.5">
+            <div className="text-2xl font-extrabold text-[#f1ecff] leading-none">{total}</div>
+            <div className="text-[11px] text-[#5c5768] mb-1.5">Scenarios</div>
+            {tierList.map((t) => {
+              const c = counts.find((x) => x.name === t.name);
+              return (
+                <div key={t.name} className="flex items-center justify-between text-[11px]">
+                  <span className="flex items-center gap-1.5" style={{ color: t.color }}>
+                    <span className="w-1.5 h-1.5 rounded-full" style={{ background: t.color }} />
+                    {t.name}
+                  </span>
+                  <span className="text-[#9a95a8] font-semibold">{c ? c.value : 0}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-4">
+        <h4 className="text-sm font-bold text-[#f1ecff] m-0 mb-2">Rank Performance</h4>
+        <ResponsiveContainer width="100%" height={220}>
+          <BarChart data={barData} margin={{ left: 0, right: 8, top: 4, bottom: 40 }}>
+            <CartesianGrid stroke="#201f24" strokeDasharray="3 3" vertical={false} />
+            <XAxis dataKey="scenario" tick={{ fill: "#5c5768", fontSize: 9 }} interval={0} angle={-35} textAnchor="end" height={60} />
+            <YAxis
+              domain={[0, tierList.length]}
+              tick={{ fill: "#5c5768", fontSize: 9 }}
+              tickFormatter={(v) => tierList[v - 1]?.name || ""}
+              width={70}
+            />
+            <Tooltip contentStyle={{ background: "#0c0c0e", border: "1px solid #201f24", borderRadius: 8, fontSize: 12 }} />
+            <Bar dataKey="tier" radius={[3, 3, 0, 0]}>
+              {barData.map((d, i) => (
+                <Cell key={i} fill={d.color} />
+              ))}
+            </Bar>
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+    </div>
+  );
+}
+
+function KovaaksBenchmarkGrid({ onSelect }) {
+  const [filter, setFilter] = useState("");
+
+  const q = filter.trim().toLowerCase();
+  const filteredCategories = KOVAAKS_BENCHMARKS_BY_CATEGORY.map((cat) => ({
+    ...cat,
+    benchmarks: q
+      ? cat.benchmarks.filter((b) => b.label.toLowerCase().includes(q))
+      : cat.benchmarks,
+  })).filter((cat) => cat.benchmarks.length > 0);
 
   return (
     <div>
-      <div className="flex items-center justify-between gap-3 flex-wrap mb-3">
+      <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
         <h3 className="text-sm font-bold text-[#f1ecff] m-0">Escolha um benchmark</h3>
         <div className="relative">
           <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#5c5768] pointer-events-none" />
@@ -2285,65 +3174,39 @@ function KovaaksBenchmarkGrid({ onSelect }) {
             type="text"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
-            placeholder="Filtrar por nome ou autor…"
+            placeholder="Filtrar por nome…"
             className="bg-[#0c0c0e] border border-[#201f24] text-[#f1ecff] rounded-[8px] py-1.5 pl-7 pr-3 text-xs outline-none focus:border-[#a855f7] w-[220px]"
           />
         </div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 mb-3">
-        {filtered.map((b) => (
-          <button
-            key={b.id}
-            onClick={() => onSelect(b.id)}
-            className="text-left bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-4 flex flex-col gap-1 hover:border-[#a855f7] hover:bg-[#131315] transition-colors cursor-pointer"
-          >
-            <div className="font-bold text-[14px] text-[#f1ecff]">{b.label}</div>
-            <div className="text-xs text-[#5c5768]">por {b.author}</div>
-          </button>
-        ))}
-        {filtered.length === 0 && (
-          <div className="col-span-full text-center text-[#5c5768] text-sm py-6">
-            Nenhum benchmark da lista bate com "{filter}".
-          </div>
-        )}
-      </div>
+      {filteredCategories.length === 0 && (
+        <div className="text-center text-[#5c5768] text-sm py-6">
+          Nenhum benchmark da lista bate com "{filter}".
+        </div>
+      )}
 
-      <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-4">
-        <div className="text-xs font-bold text-[#f1ecff] mb-1">Não achou o benchmark que procura?</div>
-        <p className="text-[11.5px] text-[#5c5768] m-0 mb-3 leading-relaxed">
-          O KovaaK's não tem uma lista pública com todos os benchmarks — mas cada um tem um ID
-          numérico. Pra achar o de um benchmark específico, abra ele em{" "}
-          <a
-            href="https://kovaaks.com/kovaaks/benchmark-tracker"
-            target="_blank"
-            rel="noreferrer"
-            className="text-[#a855f7] hover:underline"
-          >
-            kovaaks.com/kovaaks/benchmark-tracker
-          </a>{" "}
-          e olhe o número no final do link da página (ou abra o DevTools do navegador → aba
-          Network → procure por "player-progress-rank-benchmark" e veja o parâmetro
-          <code className="mx-1 bg-black/40 px-1 rounded">benchmarkId=</code>). Cole o número aqui:
-        </p>
-        <form onSubmit={handleCustomSubmit} className="flex gap-2 flex-wrap">
-          <input
-            type="text"
-            inputMode="numeric"
-            value={customId}
-            onChange={(e) => setCustomId(e.target.value)}
-            placeholder="Ex: 581"
-            className="flex-1 min-w-[140px] bg-[#000000] border border-[#201f24] text-[#f1ecff] rounded-[8px] py-2 px-3 text-sm outline-none focus:border-[#a855f7]"
-          />
-          <button
-            type="submit"
-            disabled={!customId.trim()}
-            className="inline-flex items-center gap-1.5 bg-[#201f24] text-[#f1ecff] rounded-[8px] px-3.5 py-2 text-xs font-semibold cursor-pointer hover:bg-[#2a2830] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            Ver benchmark
-          </button>
-        </form>
-      </div>
+      {filteredCategories.map((cat) => (
+        <div key={cat.category} className="mb-5">
+          <div className="flex items-center gap-2 mb-2.5">
+            <h4 className="text-xs font-bold text-[#f1ecff] m-0 uppercase tracking-wide">{cat.category}</h4>
+            <span className="text-[11px] text-[#5c5768] bg-[#0c0c0e] border border-[#201f24] px-1.5 py-0.5 rounded-full font-bold">
+              {cat.benchmarks.length}
+            </span>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {cat.benchmarks.map((b) => (
+              <button
+                key={cat.category + "-" + b.id}
+                onClick={() => onSelect(b.id)}
+                className="text-left bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-4 flex flex-col gap-1 hover:border-[#a855f7] hover:bg-[#131315] transition-colors cursor-pointer"
+              >
+                <div className="font-bold text-[14px] text-[#f1ecff]">{b.label}</div>
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
@@ -2357,9 +3220,16 @@ function KovaaksProfileLookup() {
   const [selectedBenchmarkId, setSelectedBenchmarkId] = useState(null);
   const [benchmarkResult, setBenchmarkResult] = useState(null);
 
-  async function callLookup(benchmarkId) {
+  // --- Comparar com outro SteamID ------------------------------------------
+  const [compareInput, setCompareInput] = useState("");
+  const [loadingCompare, setLoadingCompare] = useState(false);
+  const [compareError, setCompareError] = useState("");
+  const [compareProfile, setCompareProfile] = useState(null);
+  const [compareBenchmarkResult, setCompareBenchmarkResult] = useState(null);
+
+  async function callLookup(input, benchmarkId) {
     const { data, error: fnError } = await supabase.functions.invoke("kovaaks-lookup", {
-      body: { steamInput: steamInput.trim(), benchmarkId: benchmarkId || undefined },
+      body: { steamInput: input.trim(), benchmarkId: benchmarkId || undefined },
     });
     if (fnError) throw fnError;
     if (data?.error) {
@@ -2380,9 +3250,12 @@ function KovaaksProfileLookup() {
     setSteamProfile(null);
     setBenchmarkResult(null);
     setSelectedBenchmarkId(null);
+    setCompareProfile(null);
+    setCompareBenchmarkResult(null);
+    setCompareInput("");
 
     try {
-      const data = await callLookup(null);
+      const data = await callLookup(steamInput, null);
       setSteamProfile(data.steam);
     } catch (err) {
       console.error(err);
@@ -2397,9 +3270,12 @@ function KovaaksProfileLookup() {
     setLoadingBenchmark(true);
     setError("");
     setBenchmarkResult(null);
+    setCompareProfile(null);
+    setCompareBenchmarkResult(null);
+    setCompareInput("");
 
     try {
-      const data = await callLookup(benchmarkId);
+      const data = await callLookup(steamInput, benchmarkId);
       setBenchmarkResult(data.benchmark);
     } catch (err) {
       console.error(err);
@@ -2409,19 +3285,63 @@ function KovaaksProfileLookup() {
     }
   }
 
+  async function handleCompareSubmit(e) {
+    e.preventDefault();
+    if (!compareInput.trim() || selectedBenchmarkId == null) return;
+    setLoadingCompare(true);
+    setCompareError("");
+    setCompareProfile(null);
+    setCompareBenchmarkResult(null);
+
+    try {
+      const data = await callLookup(compareInput, selectedBenchmarkId);
+      setCompareProfile(data.steam);
+      setCompareBenchmarkResult(data.benchmark);
+      if (!data.benchmark) {
+        setCompareError("Esse SteamID ainda não tem resultados registrados para esse benchmark.");
+      }
+    } catch (err) {
+      console.error(err);
+      setCompareError(err.message || "Erro ao buscar o SteamID de comparação.");
+    } finally {
+      setLoadingCompare(false);
+    }
+  }
+
+  function clearCompare() {
+    setCompareInput("");
+    setCompareProfile(null);
+    setCompareBenchmarkResult(null);
+    setCompareError("");
+  }
+
   function handleBackToGrid() {
     setSelectedBenchmarkId(null);
     setBenchmarkResult(null);
     setError("");
+    clearCompare();
   }
 
   const categories = benchmarkResult?.categories ? Object.entries(benchmarkResult.categories) : [];
+  const compareCategories = compareBenchmarkResult?.categories
+    ? Object.fromEntries(Object.entries(compareBenchmarkResult.categories))
+    : {};
   const selectedBenchmarkLabel =
-    KOVAAKS_KNOWN_BENCHMARKS.find((b) => b.id === selectedBenchmarkId)?.label ||
+    KOVAAKS_BENCHMARKS_BY_CATEGORY.flatMap((c) => c.benchmarks).find((b) => b.id === selectedBenchmarkId)?.label ||
     (selectedBenchmarkId != null ? `Benchmark #${selectedBenchmarkId}` : "");
 
+  // Junta todos os cenários de todas as categorias num único objeto pra
+  // alimentar o radar chart e o rank distribution (visão geral do benchmark).
+  const allScenarios = useMemo(() => {
+    const merged = {};
+    for (const [, catData] of categories) {
+      Object.assign(merged, catData.scenarios || {});
+    }
+    return merged;
+  }, [categories]);
+
   return (
-    <div className="max-w-[980px] mx-auto">
+    <div className="max-w-[1180px] mx-auto">
       <div className="mb-6">
         <h2 className="text-xl font-bold m-0 mb-1.5">Consultar Perfil — KovaaK's</h2>
         <p className="text-[#9a95a8] text-sm m-0">
@@ -2483,6 +3403,7 @@ function KovaaksProfileLookup() {
               setSelectedBenchmarkId(null);
               setBenchmarkResult(null);
               setSteamInput("");
+              clearCompare();
             }}
             className="text-xs text-[#5c5768] hover:text-[#f1ecff] font-semibold underline decoration-dotted"
           >
@@ -2497,12 +3418,72 @@ function KovaaksProfileLookup() {
 
       {steamProfile && selectedBenchmarkId !== null && (
         <div>
-          <button
-            onClick={handleBackToGrid}
-            className="inline-flex items-center gap-1.5 text-xs text-[#9a95a8] hover:text-[#f1ecff] font-semibold mb-4 cursor-pointer"
-          >
-            <ArrowRight size={13} className="rotate-180" /> Voltar para a lista de benchmarks
-          </button>
+          <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
+            <button
+              onClick={handleBackToGrid}
+              className="inline-flex items-center gap-1.5 text-xs text-[#9a95a8] hover:text-[#f1ecff] font-semibold cursor-pointer"
+            >
+              <ArrowRight size={13} className="rotate-180" /> Voltar para a lista de benchmarks
+            </button>
+
+            {!loadingBenchmark && benchmarkResult && (
+              <form onSubmit={handleCompareSubmit} className="flex gap-2 flex-wrap items-center">
+                <div className="relative">
+                  <Users size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#5c5768] pointer-events-none" />
+                  <input
+                    type="text"
+                    value={compareInput}
+                    onChange={(e) => setCompareInput(e.target.value)}
+                    placeholder="Compare with Steam ID"
+                    className="bg-[#0c0c0e] border border-[#201f24] text-[#f1ecff] rounded-[8px] py-1.5 pl-7 pr-3 text-xs outline-none focus:border-[#a855f7] w-[190px]"
+                  />
+                </div>
+                {compareProfile ? (
+                  <button
+                    type="button"
+                    onClick={clearCompare}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#5c5768] hover:text-[#f1ecff] cursor-pointer"
+                  >
+                    <X size={12} /> Remover
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={loadingCompare || !compareInput.trim()}
+                    className="inline-flex items-center gap-1.5 bg-[#201f24] text-[#f1ecff] rounded-[8px] px-3 py-1.5 text-xs font-semibold cursor-pointer hover:bg-[#2a2830] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    {loadingCompare ? <Loader2 size={12} className="animate-spin" /> : <Search size={12} />}
+                    Comparar
+                  </button>
+                )}
+              </form>
+            )}
+          </div>
+
+          {compareError && (
+            <div className="flex items-start gap-2.5 bg-[#2a1414] border border-[#5c2323] text-[#ff9a9a] rounded-[10px] px-4 py-2.5 text-xs mb-4">
+              <ShieldAlert size={14} className="flex-shrink-0 mt-0.5" />
+              {compareError}
+            </div>
+          )}
+
+          {compareProfile && compareBenchmarkResult && (
+            <div className="bg-[#0c0c0e] border border-[#a855f7]/40 rounded-[10px] p-4 flex items-center gap-3 mb-6 flex-wrap">
+              {compareProfile.avatarFull && (
+                <img src={compareProfile.avatarFull} alt={compareProfile.personaName} className="w-10 h-10 rounded-[8px] border border-[#201f24]" />
+              )}
+              <div className="flex-1 min-w-[160px]">
+                <div className="text-[11px] text-[#5c5768] font-semibold uppercase tracking-wide">Comparando com</div>
+                <div className="text-sm font-bold text-[#f1ecff]">{compareProfile.personaName}</div>
+              </div>
+              <div className="text-right">
+                <div className="text-[10.5px] text-[#5c5768] font-semibold uppercase tracking-wide">Progresso</div>
+                <div className="text-sm font-extrabold text-[#a855f7]">
+                  {Number(compareBenchmarkResult.benchmark_progress ?? 0).toLocaleString("pt-BR", { maximumFractionDigits: 0 })}
+                </div>
+              </div>
+            </div>
+          )}
 
           {loadingBenchmark && (
             <div className="flex items-center gap-2 text-[#9a95a8] text-sm py-10 justify-center">
@@ -2528,45 +3509,38 @@ function KovaaksProfileLookup() {
                 </div>
               </div>
 
+              <div className="mb-6">
+                <KovaaksCategoryRadar scenarios={allScenarios} apiRanks={benchmarkResult.ranks} />
+              </div>
+
+              <div className="mb-6">
+                <KovaaksRankDistribution scenarios={allScenarios} apiRanks={benchmarkResult.ranks} />
+              </div>
+
               <div className="flex flex-col gap-6">
-                {categories.map(([catName, catData]) => (
-                  <section key={catName}>
-                    <div className="flex items-center justify-between py-3 px-0.5 border-b border-[#201f24] mb-2">
-                      <h3 className="text-[15px] font-bold m-0">{catName}</h3>
-                      <span className="text-xs text-[#5c5768] font-semibold">
-                        Rank #{catData.category_rank ?? "—"}
-                      </span>
-                    </div>
-                    <div className="overflow-x-auto border border-[#201f24] rounded-[10px] bg-[#0c0c0e]">
-                      <table className="w-full border-collapse text-sm">
-                        <thead>
-                          <tr>
-                            <th className="text-left py-2.5 px-3.5 text-xs text-[#5c5768] font-semibold border-b border-[#201f24]">Cenário</th>
-                            <th className="text-left py-2.5 px-3.5 text-xs text-[#5c5768] font-semibold border-b border-[#201f24]">Score</th>
-                            <th className="text-left py-2.5 px-3.5 text-xs text-[#5c5768] font-semibold border-b border-[#201f24]">Rank</th>
-                            <th className="text-left py-2.5 px-3.5 text-xs text-[#5c5768] font-semibold border-b border-[#201f24]">KovaaK's Rank</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {Object.entries(catData.scenarios || {}).map(([scName, sc]) => (
-                            <tr key={scName} className="border-b border-[#201f24] last:border-0">
-                              <td className="py-2.5 px-3.5 font-semibold text-[#f1ecff]">{scName}</td>
-                              <td className="py-2.5 px-3.5 text-[#c4c8d0]">
-                                {Number(sc.score ?? 0).toLocaleString("pt-BR", { maximumFractionDigits: 0 })}
-                              </td>
-                              <td className="py-2.5 px-3.5 text-[#9a95a8]">
-                                #{sc.scenario_rank ?? sc.leaderboard_rank ?? "—"}
-                              </td>
-                              <td className="py-2.5 px-3.5">
-                                <KovaaksRankBar score={sc.score} rankMaxes={sc.rank_maxes} apiRanks={benchmarkResult.ranks} />
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </section>
-                ))}
+                {categories.map(([catName, catData]) => {
+                  const compareScenarios = compareCategories[catName]?.scenarios || {};
+                  return (
+                    <section key={catName}>
+                      <div className="flex items-center justify-between py-3 px-0.5 border-b border-[#201f24] mb-2">
+                        <h3 className="text-[15px] font-bold m-0">{catName}</h3>
+                        <span className="text-xs text-[#5c5768] font-semibold">
+                          Rank #{catData.category_rank ?? "—"}
+                        </span>
+                      </div>
+                      <KovaaksScenarioTable scenarios={catData.scenarios} apiRanks={benchmarkResult.ranks} />
+
+                      {compareBenchmarkResult && Object.keys(compareScenarios).length > 0 && (
+                        <div className="mt-2">
+                          <div className="text-[11px] text-[#a855f7] font-semibold mb-1.5 flex items-center gap-1.5">
+                            <Users size={11} /> {compareProfile.personaName}
+                          </div>
+                          <KovaaksScenarioTable scenarios={compareScenarios} apiRanks={compareBenchmarkResult.ranks} />
+                        </div>
+                      )}
+                    </section>
+                  );
+                })}
               </div>
             </>
           )}
@@ -2581,9 +3555,729 @@ function KovaaksProfileLookup() {
 
       <p className="text-[#5c5768] text-xs mt-8">
         Dados obtidos em tempo real da API pública do KovaaK's a partir do seu SteamID64. Os ranks
-        exibidos (Bronze/Silver/Gold/Platinum/Diamond/Master/Grandmaster) são o sistema padrão do
-        KovaaK's — nomes de tier customizados de coleções de terceiros não são expostos por essa API.
+        exibidos vêm direto do benchmark escolhido (ex.: Bronze/Silver/.../Acolyte/Transcendent para
+        benchmarks Aimerz+, ou o sistema padrão Bronze→Grandmaster nos demais). O radar, o donut de
+        distribuição e o gráfico de performance são calculados a partir dos seus próprios cenários —
+        o KovaaK's não expõe publicamente estatísticas globais (distribuição entre todos os
+        jogadores, heatmap de cenários, distribuição de sensibilidade/FPS) fora do site oficial, então
+        essas visões "globais" específicas não são reproduzidas aqui com dados reais.
       </p>
+    </div>
+  );
+}
+
+// ============================================================================
+// Análise de Vídeo (IA) — o jogador manda um vídeo curto de gameplay/treino
+// e a IA (Gemini, que consegue "assistir" o vídeo de verdade) aponta os
+// erros de mira observados e sugere uma rotina de treino em cima disso.
+// Chama a Edge Function "analyze-video-clip" via multipart/form-data.
+// ============================================================================
+
+const MAX_VIDEO_MB = 45;
+const RECOMMENDED_MAX_SECONDS = 60;
+
+function formatBytes(bytes) {
+  if (!bytes) return "0 MB";
+  return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+function IAVideoAnalyzer() {
+  const [videoFile, setVideoFile] = useState(null);
+  const [videoUrl, setVideoUrl] = useState(null);
+  const [videoDuration, setVideoDuration] = useState(null);
+  const [context, setContext] = useState("");
+  const [analyzing, setAnalyzing] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState(null);
+  const fileInputRef = useRef(null);
+
+  function resetVideo() {
+    setVideoFile(null);
+    if (videoUrl) URL.revokeObjectURL(videoUrl);
+    setVideoUrl(null);
+    setVideoDuration(null);
+    setResult(null);
+    setError("");
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }
+
+  function handleFileChange(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError("");
+    setResult(null);
+
+    if (!file.type.startsWith("video/")) {
+      setError("Selecione um arquivo de vídeo válido (mp4, webm, mov...).");
+      return;
+    }
+    if (file.size > MAX_VIDEO_MB * 1024 * 1024) {
+      setError(`O vídeo tem ${formatBytes(file.size)}. O limite é ${MAX_VIDEO_MB} MB — corte ou comprima o clipe.`);
+      return;
+    }
+
+    if (videoUrl) URL.revokeObjectURL(videoUrl);
+    const url = URL.createObjectURL(file);
+    setVideoFile(file);
+    setVideoUrl(url);
+    setVideoDuration(null);
+  }
+
+  function handleLoadedMetadata(e) {
+    setVideoDuration(e.target.duration);
+  }
+
+  async function handleAnalyze() {
+    if (!videoFile) return;
+    setAnalyzing(true);
+    setError("");
+    setResult(null);
+
+    try {
+      const formData = new FormData();
+      formData.append("video", videoFile);
+      formData.append("context", context.trim());
+
+      const { data, error: fnError } = await supabase.functions.invoke("analyze-video-clip", {
+        body: formData,
+      });
+
+      if (fnError || data?.error) {
+        const code = data?.error || fnError?.message || "UNKNOWN";
+        if (code === "MISSING_GEMINI_API_KEY") {
+          throw new Error(
+            "A função de análise de vídeo ainda não está configurada (falta a secret GEMINI_API_KEY no Supabase)."
+          );
+        }
+        if (code === "VIDEO_TOO_LARGE") {
+          throw new Error("O vídeo é muito grande pro servidor processar. Tente um clipe mais curto.");
+        }
+        throw new Error("Não foi possível analisar o vídeo agora. Tente novamente em instantes.");
+      }
+
+      setResult(data);
+    } catch (err) {
+      console.error(err);
+      setError(err.message || "Erro ao analisar o vídeo.");
+    } finally {
+      setAnalyzing(false);
+    }
+  }
+
+  const durationWarning =
+    videoDuration != null && videoDuration > RECOMMENDED_MAX_SECONDS
+      ? `Esse clipe tem ${Math.round(videoDuration)}s. Clipes de até ${RECOMMENDED_MAX_SECONDS}s tendem a processar mais rápido e com análise mais focada.`
+      : null;
+
+  const showUploadForm = !analyzing && !result;
+
+  return (
+    <div>
+      <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5 mb-6">
+        <h2 className="text-[17px] font-bold m-0 mb-1 flex items-center gap-2">
+          <Video size={18} className="text-[#a855f7]" /> Análise de Vídeo (IA)
+        </h2>
+        <p className="text-[#5c5768] text-[13px] m-0">
+          Envie um clipe curto (recomendado: 15–{RECOMMENDED_MAX_SECONDS}s) de uma sessão de treino ou
+          gameplay. A IA assiste ao vídeo e aponta padrões de erro na sua mira — overshoot,
+          microajustes, tempo de reação, tracking, etc.
+        </p>
+      </div>
+
+      {!videoFile && (
+        <div
+          onClick={() => fileInputRef.current?.click()}
+          role="button"
+          tabIndex={0}
+          className="flex flex-col items-center justify-center gap-2.5 bg-[#0c0c0e] border border-dashed border-[#201f24] hover:border-[#a855f7] rounded-[10px] p-10 cursor-pointer transition-colors text-center"
+        >
+          <UploadCloud size={28} className="text-[#5c5768]" />
+          <div className="text-sm font-semibold text-[#f1ecff]">Clique para escolher um vídeo</div>
+          <div className="text-xs text-[#5c5768]">MP4, WebM ou MOV — até {MAX_VIDEO_MB} MB</div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="video/*"
+            onChange={handleFileChange}
+            className="hidden"
+          />
+        </div>
+      )}
+
+      {error && (
+        <div className="flex items-start gap-2.5 bg-[#2a1414] border border-[#5c2323] text-[#ff9a9a] rounded-[10px] px-4 py-3 text-sm mt-4">
+          <ShieldAlert size={16} className="flex-shrink-0 mt-0.5" /> {error}
+        </div>
+      )}
+
+      {videoFile && (
+        <div className="mt-5 flex flex-col gap-4">
+          {showUploadForm && (
+            <>
+              <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-4">
+                <video
+                  src={videoUrl}
+                  controls
+                  onLoadedMetadata={handleLoadedMetadata}
+                  className="w-full max-h-[360px] rounded-[8px] bg-black"
+                />
+                <div className="flex items-center justify-between mt-3 flex-wrap gap-2">
+                  <div className="text-xs text-[#9a95a8] truncate">
+                    {videoFile.name} · {formatBytes(videoFile.size)}
+                    {videoDuration != null && ` · ${Math.round(videoDuration)}s`}
+                  </div>
+                  <button
+                    onClick={resetVideo}
+                    className="text-xs font-semibold text-[#9a95a8] hover:text-[#f1ecff] bg-transparent border-none cursor-pointer flex-shrink-0"
+                  >
+                    Trocar vídeo
+                  </button>
+                </div>
+                {durationWarning && (
+                  <div className="flex items-start gap-2 text-[11px] text-[#c9a227] mt-3">
+                    <Clock size={13} className="flex-shrink-0 mt-0.5" /> {durationWarning}
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-4">
+                <label className="text-xs font-semibold text-[#c4c8d0] block mb-2">
+                  Contexto (opcional)
+                </label>
+                <textarea
+                  value={context}
+                  onChange={(e) => setContext(e.target.value)}
+                  placeholder="Ex: sinto que erro flicks rápidos e travo em alvos que se movem devagar..."
+                  rows={3}
+                  className="w-full bg-[#000000] border border-[#201f24] text-[#f1ecff] rounded-[9px] py-2.5 px-3.5 text-sm outline-none focus:border-[#a855f7] transition-colors resize-none"
+                />
+              </div>
+
+              <button
+                onClick={handleAnalyze}
+                disabled={analyzing}
+                className="inline-flex items-center justify-center gap-2 bg-[#a855f7] text-white rounded-[9px] px-4 py-2.5 text-sm font-semibold cursor-pointer hover:bg-[#9333ea] transition-colors disabled:opacity-50 disabled:cursor-not-allowed self-start"
+              >
+                <Video size={15} />
+                Analisar vídeo com IA
+              </button>
+            </>
+          )}
+
+          {analyzing && (
+            <div className="flex flex-col items-center justify-center gap-3 bg-[#0c0c0e] border border-[#201f24] rounded-[10px] py-14">
+              <Loader2 size={22} className="animate-spin text-[#a855f7]" />
+              <div className="text-sm font-semibold text-[#f1ecff]">Analisando vídeo com IA…</div>
+              <div className="text-xs text-[#5c5768]">Isso pode levar alguns instantes.</div>
+            </div>
+          )}
+
+          {result && (
+            <div className="flex flex-col gap-4">
+              <button
+                onClick={resetVideo}
+                className="inline-flex items-center gap-2 text-xs font-semibold text-[#9a95a8] hover:text-[#f1ecff] bg-[#0c0c0e] border border-[#201f24] rounded-[9px] px-3.5 py-2 cursor-pointer transition-colors self-start"
+              >
+                <RefreshCw size={13} /> Reiniciar análise
+              </button>
+
+              <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5">
+              <h3 className="text-sm font-bold text-[#f1ecff] m-0 mb-2">Diagnóstico</h3>
+              <p className="text-[13px] text-[#c4c8d0] mb-4">{result.diagnosis}</p>
+
+              {Array.isArray(result.mistakes) && result.mistakes.length > 0 && (
+                <>
+                  <h3 className="text-sm font-bold text-[#f1ecff] m-0 mb-3">Erros identificados</h3>
+                  <div className="flex flex-col gap-2 mb-5">
+                    {result.mistakes.map((m, i) => (
+                      <div key={i} className="bg-[#000000] border border-[#201f24] rounded-[9px] p-3.5">
+                        <div className="flex items-center gap-2 mb-1">
+                          <AlertTriangle size={13} className="text-[#c9a227] flex-shrink-0" />
+                          {m.moment && (
+                            <span className="text-[11px] font-bold text-[#9a95a8]">{m.moment}</span>
+                          )}
+                        </div>
+                        <div className="text-[13px] text-[#f1ecff] font-semibold mb-1">{m.issue}</div>
+                        {m.howToFix && <div className="text-xs text-[#9a95a8]">{m.howToFix}</div>}
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              <h3 className="text-sm font-bold text-[#f1ecff] m-0 mb-3">Rotina sugerida</h3>
+              <div className="flex flex-col gap-3 mb-2">
+                {(result.routine || []).map((d, i) => {
+                  const local = findLocalSuggestions(d.focus);
+                  return (
+                    <div key={i} className="bg-[#000000] border border-[#201f24] rounded-[9px] p-4">
+                      <div className="flex items-center gap-2 flex-wrap mb-1.5">
+                        <span className="text-xs font-bold text-[#a855f7]">{d.day}</span>
+                        <span className="text-[13px] font-bold text-[#f1ecff]">{d.title || d.focus}</span>
+                        {d.duration && <span className="text-[11px] text-[#5c5768] ml-auto">{d.duration}</span>}
+                      </div>
+                      {d.notes && <p className="text-xs text-[#9a95a8] m-0 mb-2">{d.notes}</p>}
+                      {Array.isArray(d.scenarios) && d.scenarios.length > 0 && (
+                        <ul className="text-xs text-[#c4c8d0] pl-4 m-0 mb-2">
+                          {d.scenarios.map((s, si) => <li key={si}>{s}</li>)}
+                        </ul>
+                      )}
+                      {local && (
+                        <div className="mt-2 pt-2 border-t border-[#201f24]">
+                          <div className="text-[11px] text-[#5c5768] font-semibold mb-1.5">
+                            Playlists deste site pra treinar "{local.localCat}":
+                          </div>
+                          <div className="flex flex-col gap-1.5">
+                            {local.rows.map((row, ri) => (
+                              <div key={ri} className="flex items-center gap-1.5">
+                                <code className="text-[11px] text-[#9a95a8] bg-[#0c0c0e] border border-[#201f24] rounded-md px-2 py-1 truncate flex-1">
+                                  {row.code}
+                                </code>
+                                <CopyButton code={row.code} />
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {result.tips && (
+                <div className="flex items-start gap-2.5 bg-[#a855f7]/[0.08] border border-[#a855f7]/[0.25] text-[#e9d5ff] rounded-[9px] px-4 py-3 text-xs mt-3">
+                  {result.tips}
+                </div>
+              )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ============================================================================
+// Gerador de Rotina Pessoal (IA) — usa o mesmo fluxo de busca de perfil/
+// benchmark do KovaaK's (Steam -> kovaaks-lookup) pra pegar os scores reais
+// do jogador, calcula em quais categorias ele está mais fraco e manda esse
+// resumo pra uma Edge Function ("analyze-routine") que chama a IA e devolve
+// um diagnóstico + rotina de treino sugerida. Se a função de IA ainda não
+// estiver configurada (precisa da secret GEMINI_API_KEY no Supabase), o
+// gerador cai automaticamente num modo local: monta a rotina só com base nas
+// categorias mais fracas, cruzando com as playlists reais já cadastradas
+// neste site.
+// ============================================================================
+
+// Mapeia nomes de categoria que vêm da API do KovaaK's (em inglês, variam
+// por benchmark) pras categorias de playlist já existentes neste site.
+const LOCAL_CATEGORY_KEYWORDS = [
+  { cat: "Tracking", keywords: ["track", "smooth", "control", "ground"] },
+  { cat: "Dynamic", keywords: ["dynamic", "switch", "evasive"] },
+  { cat: "Precisão", keywords: ["static", "precision", "click", "target"] },
+  { cat: "Velocidade", keywords: ["speed", "flick"] },
+  { cat: "Reação", keywords: ["reactive", "reaction"] },
+  { cat: "Microajustes", keywords: ["micro", "correction"] },
+];
+
+function findLocalSuggestions(apiCategoryName) {
+  const lower = (apiCategoryName || "").toLowerCase();
+  const match = LOCAL_CATEGORY_KEYWORDS.find((m) => m.keywords.some((k) => lower.includes(k)));
+  if (!match) return null;
+  const catData = CATEGORIES.find((c) => c.cat === match.cat);
+  if (!catData) return null;
+  return { localCat: match.cat, rows: catData.rows.slice(0, 3) };
+}
+
+// Fração de progresso (0 a 1) dentro do cenário: tier atual + progresso
+// dentro do tier, dividido pelo total de tiers do benchmark. Serve pra
+// comparar o quão "avançado" o jogador está em cenários/categorias
+// diferentes, mesmo com sistemas de rank diferentes entre benchmarks.
+function scenarioProgressFraction(sc) {
+  const rankMaxes = sc?.rank_maxes || [];
+  if (!rankMaxes.length) return null;
+  const s = normalizeScenarioScore(sc.score, rankMaxes);
+  let tierIdx = 0;
+  for (let i = 0; i < rankMaxes.length; i++) if (s >= rankMaxes[i]) tierIdx = i + 1;
+  const prevMax = tierIdx > 0 ? rankMaxes[tierIdx - 1] : 0;
+  const nextMax = rankMaxes[tierIdx] ?? null;
+  const withinTierPct =
+    nextMax != null ? Math.max(0, Math.min(1, (s - prevMax) / (nextMax - prevMax))) : 1;
+  return Math.min(1, (tierIdx + withinTierPct) / rankMaxes.length);
+}
+
+function computeWeaknessSummary(categories) {
+  const entries = Object.entries(categories || {});
+  return entries
+    .map(([catName, catData]) => {
+      const scenarios = Object.entries(catData?.scenarios || {});
+      let total = 0;
+      let count = 0;
+      scenarios.forEach(([, sc]) => {
+        const frac = scenarioProgressFraction(sc);
+        if (frac !== null) {
+          total += frac;
+          count += 1;
+        }
+      });
+      return {
+        category: catName,
+        avgProgress: count ? total / count : null,
+        scenarioCount: count,
+      };
+    })
+    .filter((c) => c.avgProgress !== null)
+    .sort((a, b) => a.avgProgress - b.avgProgress);
+}
+
+// Rotina de fallback (sem IA): pega as categorias mais fracas e monta um
+// plano simples de 3 dias cruzando com playlists reais do site.
+function buildLocalRoutine(weakness) {
+  const picks = weakness.slice(0, 3);
+  return picks.map((w, i) => ({
+    day: `Dia ${i + 1}`,
+    focus: w.category,
+    duration: "30–40 min",
+    notes: `Categoria com menor progresso no benchmark (${Math.round(w.avgProgress * 100)}% dos tiers).`,
+    scenarios: [],
+  }));
+}
+
+function IARoutineGenerator() {
+  const [steamInput, setSteamInput] = useState("");
+  const [loadingProfile, setLoadingProfile] = useState(false);
+  const [loadingBenchmark, setLoadingBenchmark] = useState(false);
+  const [error, setError] = useState("");
+  const [steamProfile, setSteamProfile] = useState(null);
+  const [selectedBenchmarkId, setSelectedBenchmarkId] = useState(null);
+  const [benchmarkResult, setBenchmarkResult] = useState(null);
+
+  const [analyzing, setAnalyzing] = useState(false);
+  const [aiResult, setAiResult] = useState(null);
+  const [aiFallback, setAiFallback] = useState(false);
+  const [aiError, setAiError] = useState("");
+
+  async function callLookup(input, benchmarkId) {
+    const { data, error: fnError } = await supabase.functions.invoke("kovaaks-lookup", {
+      body: { steamInput: input.trim(), benchmarkId: benchmarkId || undefined },
+    });
+    if (fnError) throw fnError;
+    if (data?.error) {
+      throw new Error(
+        data.error.startsWith("STEAM")
+          ? "Não foi possível encontrar esse perfil da Steam. Confira o link e se ele está público."
+          : "Não foi possível buscar os dados agora. Tente novamente em instantes."
+      );
+    }
+    return data;
+  }
+
+  async function handleSearchProfile(e) {
+    e.preventDefault();
+    if (!steamInput.trim()) return;
+    setLoadingProfile(true);
+    setError("");
+    setSteamProfile(null);
+    setBenchmarkResult(null);
+    setSelectedBenchmarkId(null);
+    setAiResult(null);
+    setAiError("");
+
+    try {
+      const data = await callLookup(steamInput, null);
+      setSteamProfile(data.steam);
+    } catch (err) {
+      console.error(err);
+      setError(err.message || "Erro ao consultar o perfil. Tente novamente em instantes.");
+    } finally {
+      setLoadingProfile(false);
+    }
+  }
+
+  async function handleSelectBenchmark(benchmarkId) {
+    setSelectedBenchmarkId(benchmarkId);
+    setLoadingBenchmark(true);
+    setError("");
+    setBenchmarkResult(null);
+    setAiResult(null);
+    setAiError("");
+
+    try {
+      const data = await callLookup(steamInput, benchmarkId);
+      setBenchmarkResult(data.benchmark);
+    } catch (err) {
+      console.error(err);
+      setError(err.message || "Erro ao buscar o benchmark. Tente novamente em instantes.");
+    } finally {
+      setLoadingBenchmark(false);
+    }
+  }
+
+  const weakness = useMemo(
+    () => (benchmarkResult?.categories ? computeWeaknessSummary(benchmarkResult.categories) : []),
+    [benchmarkResult]
+  );
+
+  const selectedBenchmarkLabel =
+    KOVAAKS_BENCHMARKS_BY_CATEGORY.flatMap((c) => c.benchmarks).find((b) => b.id === selectedBenchmarkId)?.label ||
+    (selectedBenchmarkId != null ? `Benchmark #${selectedBenchmarkId}` : "");
+
+  async function handleAnalyze() {
+    if (weakness.length === 0) return;
+    setAnalyzing(true);
+    setAiError("");
+    setAiResult(null);
+    setAiFallback(false);
+
+    try {
+      const { data, error: fnError } = await supabase.functions.invoke("analyze-routine", {
+        body: {
+          playerName: steamProfile?.personaName,
+          benchmarkLabel: selectedBenchmarkLabel,
+          summary: weakness.slice(0, 6).map((w) => ({
+            category: w.category,
+            progressPct: Math.round(w.avgProgress * 100),
+            scenarioCount: w.scenarioCount,
+          })),
+        },
+      });
+
+      // supabase-js não devolve o corpo JSON de erro em `data` quando a
+      // function responde com status != 2xx — o corpo fica escondido dentro
+      // de `fnError.context` (a Response bruta). Tentamos ler ele aqui pra
+      // não perder o motivo real da falha (ex: "MISSING_GEMINI_API_KEY").
+      let errorCode = data?.error || null;
+      if (!errorCode && fnError) {
+        errorCode = fnError.message || "AI_UNAVAILABLE";
+        try {
+          if (fnError.context && typeof fnError.context.json === "function") {
+            const body = await fnError.context.json();
+            if (body?.error) errorCode = body.error;
+          }
+        } catch {
+          // corpo não era JSON ou já foi consumido — mantém o que já temos
+        }
+      }
+
+      if (errorCode) throw new Error(errorCode);
+      setAiResult(data);
+    } catch (err) {
+      console.error(err);
+      // Fallback local: a Edge Function de IA ainda não está configurada
+      // (precisa da secret GEMINI_API_KEY), ainda não foi re-deployada com o
+      // código novo, ou falhou por outro motivo — gera uma rotina simples só
+      // com os dados reais que já temos, e mostra o código do erro real pra
+      // facilitar o diagnóstico (confira também os logs da function no
+      // painel do Supabase: Edge Functions > analyze-routine > Logs).
+      setAiFallback(true);
+      setAiError(err.message || "AI_UNAVAILABLE");
+      setAiResult({
+        diagnosis:
+          "Análise por IA indisponível no momento. Gerando uma rotina baseada direto nas suas categorias com menor progresso no benchmark.",
+        routine: buildLocalRoutine(weakness),
+        tips: "Foque uma categoria por sessão e reavalie seu progresso nesse mesmo benchmark depois de 1-2 semanas.",
+      });
+    } finally {
+      setAnalyzing(false);
+    }
+  }
+
+  return (
+    <div>
+      <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5 mb-6">
+        <h2 className="text-[17px] font-bold m-0 mb-1">Gerador de Rotina Pessoal (IA)</h2>
+        <p className="text-[#5c5768] text-[13px] m-0">
+          Cole seu link da Steam, escolha um benchmark real do KovaaK's, e a IA analisa seus scores
+          pra apontar onde você está errando e montar uma rotina de treino com mapas e cenários
+          sugeridos.
+        </p>
+      </div>
+
+      {!steamProfile && (
+        <form onSubmit={handleSearchProfile} className="flex gap-2.5 flex-wrap bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5">
+          <input
+            type="text"
+            value={steamInput}
+            onChange={(e) => setSteamInput(e.target.value)}
+            placeholder="https://steamcommunity.com/id/seunome ou SteamID64"
+            className="flex-1 min-w-[260px] bg-[#0c0c0e] border border-[#201f24] text-[#f1ecff] rounded-[9px] py-2.5 px-3.5 text-sm outline-none focus:border-[#a855f7] focus:bg-[#131315] transition-colors"
+          />
+          <button
+            type="submit"
+            disabled={loadingProfile || !steamInput.trim()}
+            className="inline-flex items-center gap-2 bg-[#a855f7] text-white rounded-[9px] px-4 py-2.5 text-sm font-semibold cursor-pointer hover:bg-[#9333ea] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {loadingProfile ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}
+            Buscar perfil
+          </button>
+        </form>
+      )}
+
+      {error && (
+        <div className="flex items-start gap-2.5 bg-[#2a1414] border border-[#5c2323] text-[#ff9a9a] rounded-[10px] px-4 py-3 text-sm mt-4">
+          <ShieldAlert size={16} className="flex-shrink-0 mt-0.5" /> {error}
+        </div>
+      )}
+
+      {steamProfile && (
+        <div className="mt-5">
+          <div className="flex items-center gap-3 bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-4 mb-5">
+            {steamProfile.avatarFull && (
+              <img src={steamProfile.avatarFull} alt="" className="w-11 h-11 rounded-full border border-[#201f24]" />
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="font-bold text-[#f1ecff] text-sm truncate">{steamProfile.personaName}</div>
+              <div className="text-xs text-[#5c5768] truncate">{steamProfile.profileUrl}</div>
+            </div>
+            <button
+              onClick={() => {
+                setSteamProfile(null);
+                setSelectedBenchmarkId(null);
+                setBenchmarkResult(null);
+                setAiResult(null);
+              }}
+              className="text-xs font-semibold text-[#9a95a8] hover:text-[#f1ecff] bg-transparent border-none cursor-pointer flex-shrink-0"
+            >
+              Trocar perfil
+            </button>
+          </div>
+
+          {selectedBenchmarkId === null && <KovaaksBenchmarkGrid onSelect={handleSelectBenchmark} />}
+
+          {selectedBenchmarkId !== null && (
+            <div>
+              <button
+                onClick={() => {
+                  setSelectedBenchmarkId(null);
+                  setBenchmarkResult(null);
+                  setAiResult(null);
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#9a95a8] hover:text-[#f1ecff] bg-transparent border-none cursor-pointer mb-4"
+              >
+                <ArrowRight size={13} className="rotate-180" /> Voltar para a lista de benchmarks
+              </button>
+
+              {loadingBenchmark && (
+                <div className="flex items-center gap-2 text-[#9a95a8] text-sm py-8 justify-center">
+                  <Loader2 size={16} className="animate-spin" /> Carregando resultados de {selectedBenchmarkLabel}…
+                </div>
+              )}
+
+              {!loadingBenchmark && benchmarkResult && weakness.length > 0 && (
+                <>
+                  <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5 mb-5">
+                    <h3 className="text-sm font-bold text-[#f1ecff] m-0 mb-3">Categorias com menor progresso</h3>
+                    <div className="flex flex-col gap-2 mb-4">
+                      {weakness.slice(0, 6).map((w) => (
+                        <div key={w.category} className="flex items-center gap-3">
+                          <div className="w-28 flex-shrink-0 text-xs text-[#c4c8d0] truncate">{w.category}</div>
+                          <div className="flex-1 h-1.5 rounded-full bg-[#201f24] overflow-hidden">
+                            <div
+                              className="h-full rounded-full"
+                              style={{ width: `${Math.round(w.avgProgress * 100)}%`, background: "linear-gradient(90deg, #7c3aed, #c084fc)" }}
+                            />
+                          </div>
+                          <div className="w-10 text-right text-xs font-bold text-[#9a95a8]">{Math.round(w.avgProgress * 100)}%</div>
+                        </div>
+                      ))}
+                    </div>
+                    <button
+                      onClick={handleAnalyze}
+                      disabled={analyzing}
+                      className="inline-flex items-center gap-2 bg-[#a855f7] text-white rounded-[9px] px-4 py-2.5 text-sm font-semibold cursor-pointer hover:bg-[#9333ea] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {analyzing ? <Loader2 size={15} className="animate-spin" /> : <Users size={15} />}
+                      Analisar com IA e gerar rotina
+                    </button>
+                  </div>
+
+                  {aiResult && (
+                    <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5">
+                      {aiFallback && (
+                        <div className="flex items-start gap-2.5 bg-[#2a1414] border border-[#5c2323] text-[#ff9a9a] rounded-[10px] px-4 py-3 text-xs mb-4">
+                          <ShieldAlert size={14} className="flex-shrink-0 mt-0.5" />
+                          <div>
+                            <div>{aiResult.diagnosis}</div>
+                            {aiError && (
+                              <div className="mt-1.5 text-[#c98a8a]">
+                                Detalhe técnico: <code className="bg-black/30 rounded px-1 py-0.5">{aiError}</code>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                      {!aiFallback && (
+                        <>
+                          <h3 className="text-sm font-bold text-[#f1ecff] m-0 mb-2">Diagnóstico</h3>
+                          <p className="text-[13px] text-[#c4c8d0] mb-4">{aiResult.diagnosis}</p>
+                        </>
+                      )}
+
+                      <h3 className="text-sm font-bold text-[#f1ecff] m-0 mb-3">Rotina sugerida</h3>
+                      <div className="flex flex-col gap-3 mb-4">
+                        {(aiResult.routine || []).map((d, i) => {
+                          const local = findLocalSuggestions(d.focus);
+                          return (
+                            <div key={i} className="bg-[#000000] border border-[#201f24] rounded-[9px] p-4">
+                              <div className="flex items-center gap-2 flex-wrap mb-1.5">
+                                <span className="text-xs font-bold text-[#a855f7]">{d.day}</span>
+                                <span className="text-[13px] font-bold text-[#f1ecff]">{d.title || d.focus}</span>
+                                {d.duration && <span className="text-[11px] text-[#5c5768] ml-auto">{d.duration}</span>}
+                              </div>
+                              {d.notes && <p className="text-xs text-[#9a95a8] m-0 mb-2">{d.notes}</p>}
+                              {Array.isArray(d.scenarios) && d.scenarios.length > 0 && (
+                                <ul className="text-xs text-[#c4c8d0] pl-4 m-0 mb-2">
+                                  {d.scenarios.map((s, si) => <li key={si}>{s}</li>)}
+                                </ul>
+                              )}
+                              {local && (
+                                <div className="mt-2 pt-2 border-t border-[#201f24]">
+                                  <div className="text-[11px] text-[#5c5768] font-semibold mb-1.5">
+                                    Playlists deste site pra treinar "{local.localCat}":
+                                  </div>
+                                  <div className="flex flex-col gap-1.5">
+                                    {local.rows.map((row, ri) => (
+                                      <div key={ri} className="flex items-center gap-1.5">
+                                        <code className="text-[11px] text-[#9a95a8] bg-[#0c0c0e] border border-[#201f24] rounded-md px-2 py-1 truncate flex-1">
+                                          {row.code}
+                                        </code>
+                                        <CopyButton code={row.code} />
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {aiResult.tips && (
+                        <p className="text-[12px] text-[#5c5768] leading-relaxed border-t border-[#201f24] pt-3">
+                          {aiResult.tips}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {!loadingBenchmark && benchmarkResult && weakness.length === 0 && (
+                <div className="text-center text-[#5c5768] py-10 text-sm border border-[#201f24] rounded-[10px] bg-[#0c0c0e]">
+                  Não encontramos cenários suficientes nesse benchmark pra calcular pontos fracos.
+                </div>
+              )}
+
+              {!loadingBenchmark && !benchmarkResult && !error && (
+                <div className="text-center text-[#5c5768] py-10 text-sm border border-[#201f24] rounded-[10px] bg-[#0c0c0e]">
+                  Esse jogador ainda não tem resultados registrados para {selectedBenchmarkLabel}.
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -2591,7 +4285,7 @@ function KovaaksProfileLookup() {
 export default function AimTrainingPlaylists() {
   const [authenticated, setAuthenticated] = useState(false);
   const [entered, setEntered] = useState(false);
-  const [page, setPage] = useState("playlists"); // playlists | sensitivity | resources | accel | rotina | aimlab | tracking | sensimatcher | kovaaks
+  const [page, setPage] = useState("playlists"); // playlists | sensitivity | resources | accel | rotina | aimlab | tracking | sensimatcher | kovaaks | iaroutine | iavideo
   const [search, setSearch] = useState("");
   const [activeCat, setActiveCat] = useState("all");
   const [view, setView] = useState("table");
@@ -2664,11 +4358,11 @@ export default function AimTrainingPlaylists() {
             </div>
           </div>
 
-          <div className="mt-4 flex gap-2">
+          <div className="mt-4 flex flex-wrap gap-2">
             <button
               onClick={() => setPage("playlists")}
               className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors " +
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
                 (page === "playlists"
                   ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
@@ -2679,7 +4373,7 @@ export default function AimTrainingPlaylists() {
             <button
               onClick={() => setPage("sensitivity")}
               className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors " +
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
                 (page === "sensitivity"
                   ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
@@ -2690,7 +4384,7 @@ export default function AimTrainingPlaylists() {
             <button
               onClick={() => setPage("resources")}
               className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors " +
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
                 (page === "resources"
                   ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
@@ -2701,7 +4395,7 @@ export default function AimTrainingPlaylists() {
             <button
               onClick={() => setPage("accel")}
               className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors " +
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
                 (page === "accel"
                   ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
@@ -2712,7 +4406,7 @@ export default function AimTrainingPlaylists() {
             <button
               onClick={() => setPage("rotina")}
               className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors " +
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
                 (page === "rotina"
                   ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
@@ -2723,7 +4417,7 @@ export default function AimTrainingPlaylists() {
             <button
               onClick={() => setPage("aimlab")}
               className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors " +
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
                 (page === "aimlab"
                   ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
@@ -2734,7 +4428,7 @@ export default function AimTrainingPlaylists() {
             <button
               onClick={() => setPage("tracking")}
               className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors " +
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
                 (page === "tracking"
                   ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
@@ -2745,7 +4439,7 @@ export default function AimTrainingPlaylists() {
             <button
               onClick={() => setPage("sensimatcher")}
               className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors " +
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
                 (page === "sensimatcher"
                   ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
@@ -2756,13 +4450,57 @@ export default function AimTrainingPlaylists() {
             <button
               onClick={() => setPage("kovaaks")}
               className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors " +
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
                 (page === "kovaaks"
                   ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
               }
             >
               Consultar Perfil
+            </button>
+            <button
+              onClick={() => setPage("accelgen")}
+              className={
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
+                (page === "accelgen"
+                  ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
+                  : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
+              }
+            >
+              Gerador de Accel
+            </button>
+            <button
+              onClick={() => setPage("fivemgen")}
+              className={
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
+                (page === "fivemgen"
+                  ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
+                  : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
+              }
+            >
+              Gerador Sensi FiveM
+            </button>
+            <button
+              onClick={() => setPage("iaroutine")}
+              className={
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
+                (page === "iaroutine"
+                  ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
+                  : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
+              }
+            >
+              Rotina com IA
+            </button>
+            <button
+              onClick={() => setPage("iavideo")}
+              className={
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
+                (page === "iavideo"
+                  ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
+                  : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
+              }
+            >
+              <Video size={14} /> Análise de Vídeo
             </button>
           </div>
 
@@ -2848,6 +4586,10 @@ export default function AimTrainingPlaylists() {
         {page === "tracking" && <Tracking />}
         {page === "sensimatcher" && <SensitivityMatcher />}
         {page === "kovaaks" && <KovaaksProfileLookup />}
+        {page === "accelgen" && <AccelConfigGenerator />}
+        {page === "fivemgen" && <FiveMSensitivityGenerator />}
+        {page === "iaroutine" && <IARoutineGenerator />}
+        {page === "iavideo" && <IAVideoAnalyzer />}
 
         {page === "playlists" && (
         <>

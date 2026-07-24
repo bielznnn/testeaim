@@ -1,20 +1,19 @@
 // ============================================================================
-// kovaaks-lookup — Supabase Edge Function
+// analyze-routine — Supabase Edge Function
 //
-// Recebe um link/vanity/SteamID64 do Steam, resolve o perfil via Steam
-// Community (endpoint XML público, sem precisar de API key) e busca o
-// progresso de um benchmark do KovaaK's usando o SteamID64 — tudo isso
-// rodando no servidor porque o navegador não consegue chamar essas APIs
-// direto (CORS bloqueia).
+// Recebe um resumo do progresso do jogador por categoria (calculado no
+// front-end a partir dos dados reais do benchmark do KovaaK's) e usa a API
+// da Anthropic (Claude) pra gerar um diagnóstico e uma rotina de treino
+// personalizada, com sugestões de foco/mapas/cenários.
 //
-// IMPORTANTE: a API do KovaaK's usada aqui (kovaaks.com/webapp-backend/...)
-// é NÃO-OFICIAL. A estrutura de "categorias"/"cenários" do JSON é estável
-// (documentada pela comunidade), mas nomes de tier customizados como
-// "Prophet/Saint/Angelic" (que aparecem em alguns benchmarks de terceiros,
-// ex. AIMERZ+) não vêm dessa API pública — esses nomes normalmente são
-// definidos pelo autor do benchmark e cacheados por sites como o evxl.app,
-// que não expõe API própria. Por isso aqui devolvemos os dados crus
-// (score, rank, rank_maxes) e deixamos o front-end desenhar a progressão.
+// IMPORTANTE: pra essa função funcionar, é preciso configurar a secret
+// ANTHROPIC_API_KEY no projeto Supabase:
+//   supabase secrets set ANTHROPIC_API_KEY=sk-ant-...
+// e fazer o deploy da função:
+//   supabase functions deploy analyze-routine
+//
+// Sem essa secret configurada, o front-end (IARoutineGenerator) já cai
+// automaticamente num modo local (sem IA) usando só os dados de progresso.
 // ============================================================================
 
 const CORS_HEADERS = {
@@ -30,102 +29,70 @@ function jsonResponse(body: unknown, status = 200) {
   });
 }
 
-// --- Extrai vanity ou steamId64 de qualquer formato que o usuário cole -----
-function parseSteamInput(raw: string): { kind: "id64" | "vanity"; value: string } | null {
-  const input = raw.trim();
-  if (!input) return null;
+type CategorySummary = {
+  category: string;
+  progressPct: number;
+  scenarioCount: number;
+};
 
-  // URL completa: steamcommunity.com/profiles/765... ou /id/vanity
-  const urlMatch = input.match(
-    /steamcommunity\.com\/(profiles|id)\/([^\/\?\s]+)/i
-  );
-  if (urlMatch) {
-    const [, kindPart, value] = urlMatch;
-    return kindPart.toLowerCase() === "profiles"
-      ? { kind: "id64", value }
-      : { kind: "vanity", value };
-  }
+const SYSTEM_PROMPT = `Você é um treinador de aim training especializado em KovaaK's. Você recebe um
+resumo do progresso de um jogador em categorias de um benchmark real (0-100%, quanto menor,
+mais fraco o jogador está naquela categoria) e deve:
 
-  // SteamID64 puro (17 dígitos, geralmente começa com 7656119)
-  if (/^\d{17}$/.test(input)) {
-    return { kind: "id64", value: input };
-  }
+1. Escrever um diagnóstico curto (3-5 frases, em português do Brasil) apontando os padrões
+   prováveis de erro por trás das categorias mais fracas (ex: baixo progresso em categorias de
+   "Static"/precisão geralmente indica problema de controle fino/parada da mira; baixo progresso
+   em "Speed"/"Dynamic" indica falta de velocidade de reação ou flicks imprecisos; baixo progresso
+   em "Tracking" indica dificuldade de acompanhar alvos em movimento contínuo).
+2. Montar uma rotina de treino de 3 a 5 dias, cada dia focado em 1-2 categorias fracas, com nome
+   do dia, foco, duração sugerida (ex: "30-40 min"), 2-4 sugestões de tipos de cenário genéricos
+   (nomes de estilo comum no KovaaK's, ex: "Voxel Track", "Pasu Track", "1wall6targets", "Popcorn"),
+   e uma nota curta de como treinar corretamente aquele foco.
+3. Escrever uma dica final curta.
 
-  // Qualquer outra coisa: trata como vanity name
-  return { kind: "vanity", value: input.replace(/^\/+|\/+$/g, "") };
-}
+Responda ESTRITAMENTE em JSON válido, sem markdown, sem texto fora do JSON, no formato:
+{
+  "diagnosis": "string",
+  "routine": [
+    { "day": "Dia 1", "title": "string curto", "focus": "nome da categoria", "duration": "string", "scenarios": ["string", "string"], "notes": "string" }
+  ],
+  "tips": "string"
+}`;
 
-// --- Resolve o perfil da Steam via endpoint XML público (sem API key) -----
-async function resolveSteamProfile(parsed: { kind: "id64" | "vanity"; value: string }) {
-  const url =
-    parsed.kind === "id64"
-      ? `https://steamcommunity.com/profiles/${encodeURIComponent(parsed.value)}?xml=1`
-      : `https://steamcommunity.com/id/${encodeURIComponent(parsed.value)}?xml=1`;
+async function callClaude(summary: CategorySummary[], playerName?: string, benchmarkLabel?: string) {
+  const apiKey = Deno.env.get("ANTHROPIC_API_KEY");
+  if (!apiKey) throw new Error("MISSING_ANTHROPIC_API_KEY");
 
-  const res = await fetch(url, {
-    headers: { "User-Agent": "Mozilla/5.0 (compatible; aimtraining-site/1.0)" },
-  });
-  if (!res.ok) throw new Error("STEAM_FETCH_FAILED");
-
-  const xml = await res.text();
-
-  // Perfil inexistente / privado
-  if (/<error>/i.test(xml)) {
-    const errorMatch = xml.match(/<error>([\s\S]*?)<\/error>/i);
-    throw new Error(errorMatch ? `STEAM_ERROR: ${errorMatch[1]}` : "STEAM_ERROR");
-  }
-
-  const pick = (tag: string) => {
-    const m = xml.match(new RegExp(`<${tag}><!\\[CDATA\\[([\\s\\S]*?)\\]\\]><\\/${tag}>`, "i"))
-      || xml.match(new RegExp(`<${tag}>([\\s\\S]*?)<\\/${tag}>`, "i"));
-    return m ? m[1].trim() : null;
-  };
-
-  const steamID64 = pick("steamID64");
-  const personaName = pick("steamID");
-  const avatarFull = pick("avatarFull");
-  const avatarMedium = pick("avatarMedium");
-  const memberSince = pick("memberSince");
-  const stateMessage = pick("onlineState") || pick("stateMessage");
-  const isPrivate = /privacyState>\s*private/i.test(xml);
-
-  if (!steamID64) throw new Error("STEAM_ID_NOT_FOUND");
-
-  return {
-    steamId64: steamID64,
-    personaName: personaName || "Steam User",
-    avatarFull: avatarFull || avatarMedium || null,
-    memberSince,
-    isPrivate,
-    profileUrl:
-      parsed.kind === "vanity"
-        ? `https://steamcommunity.com/id/${parsed.value}`
-        : `https://steamcommunity.com/profiles/${steamID64}`,
-  };
-}
-
-// --- Busca o progresso de benchmark do KovaaK's pelo SteamID64 -------------
-async function fetchBenchmarkProgress(steamId64: string, benchmarkId: number) {
-  const url =
-    `https://kovaaks.com/webapp-backend/benchmarks/player-progress-rank-benchmark` +
-    `?benchmarkId=${encodeURIComponent(String(benchmarkId))}&steamId=${encodeURIComponent(steamId64)}&page=0&max=200`;
-
-  const res = await fetch(url, {
-    headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0 (compatible; aimtraining-site/1.0)" },
+  const userContent = JSON.stringify({
+    player: playerName || "jogador",
+    benchmark: benchmarkLabel || "benchmark selecionado",
+    categorySummary: summary,
   });
 
-  if (res.status === 404) return null; // jogador nunca jogou esse benchmark
-  if (!res.ok) throw new Error("KOVAAKS_FETCH_FAILED_" + res.status);
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": apiKey,
+      "anthropic-version": "2023-06-01",
+    },
+    body: JSON.stringify({
+      model: "claude-sonnet-4-6",
+      max_tokens: 1200,
+      system: SYSTEM_PROMPT,
+      messages: [{ role: "user", content: userContent }],
+    }),
+  });
+
+  if (!res.ok) throw new Error("ANTHROPIC_FETCH_FAILED_" + res.status);
 
   const data = await res.json();
-  return data;
-}
+  const textBlock = (data?.content || []).find((b: any) => b.type === "text");
+  if (!textBlock?.text) throw new Error("ANTHROPIC_EMPTY_RESPONSE");
 
-// --- Busca a lista de benchmarks conhecidos que o jogador já jogou --------
-// (usa a mesma rota, mas por enquanto a API pública só resolve isso por
-// username do webapp — não por steamId — então essa função fica pronta
-// pra quando tivermos esse dado; hoje o front usa uma lista fixa de
-// benchmarks populares + campo de ID customizado.)
+  const cleaned = textBlock.text.replace(/```json|```/g, "").trim();
+  return JSON.parse(cleaned);
+}
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
@@ -138,43 +105,16 @@ Deno.serve(async (req: Request) => {
 
   try {
     const body = await req.json().catch(() => ({}));
-    const steamInput = String(body?.steamInput || "").trim();
-    const benchmarkId = Number(body?.benchmarkId);
-
-    if (!steamInput) {
-      return jsonResponse({ error: "MISSING_STEAM_INPUT" }, 400);
+    const summary = Array.isArray(body?.summary) ? body.summary : [];
+    if (summary.length === 0) {
+      return jsonResponse({ error: "MISSING_SUMMARY" }, 400);
     }
 
-    const parsed = parseSteamInput(steamInput);
-    if (!parsed) {
-      return jsonResponse({ error: "INVALID_STEAM_INPUT" }, 400);
-    }
-
-    let steamProfile;
-    try {
-      steamProfile = await resolveSteamProfile(parsed);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "STEAM_ERROR";
-      return jsonResponse({ error: message }, 404);
-    }
-
-    let benchmark = null;
-    let benchmarkError: string | null = null;
-    if (Number.isFinite(benchmarkId) && benchmarkId > 0) {
-      try {
-        benchmark = await fetchBenchmarkProgress(steamProfile.steamId64, benchmarkId);
-      } catch (err) {
-        benchmarkError = err instanceof Error ? err.message : "KOVAAKS_ERROR";
-      }
-    }
-
-    return jsonResponse({
-      steam: steamProfile,
-      benchmark,
-      benchmarkError,
-    });
+    const result = await callClaude(summary, body?.playerName, body?.benchmarkLabel);
+    return jsonResponse(result);
   } catch (err) {
     console.error(err);
-    return jsonResponse({ error: "INTERNAL_ERROR" }, 500);
+    const message = err instanceof Error ? err.message : "INTERNAL_ERROR";
+    return jsonResponse({ error: message }, 500);
   }
 });
