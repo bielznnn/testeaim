@@ -18,3 +18,13 @@ body {
 .animate-shake {
   animation: shakeKeys 0.35s ease-in-out;
 }
+
+/* Esconde a barra de rolagem visível, mas mantém a rolagem funcional
+   (usada nas faixas horizontais com "clicar e arrastar"). */
+.scrollbar-none {
+  scrollbar-width: none; /* Firefox */
+  -ms-overflow-style: none; /* IE/Edge legado */
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none; /* Chrome, Safari, Edge novo */
+}

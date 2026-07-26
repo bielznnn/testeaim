@@ -10,6 +10,57 @@ import { getDeviceId } from "./lib/fingerprint";
 
 const LOGO_URL = "https://i.pinimg.com/736x/0c/e2/fe/0ce2fe87d48974a5310c09bca66acadf.jpg";
 
+// ============================================================================
+// useDragScroll — permite arrastar (clicar e segurar) uma faixa horizontal
+// pra rolar, sem depender de barra de scroll visível. Usado nas abas de
+// navegação e nos filtros de categoria.
+// ============================================================================
+function useDragScroll() {
+  const ref = useRef(null);
+  const state = useRef({ isDown: false, startX: 0, scrollLeft: 0, moved: false });
+
+  function onPointerDown(e) {
+    const el = ref.current;
+    if (!el) return;
+    state.current.isDown = true;
+    state.current.moved = false;
+    state.current.startX = e.clientX;
+    state.current.scrollLeft = el.scrollLeft;
+    el.classList.add("cursor-grabbing");
+  }
+
+  function onPointerMove(e) {
+    const el = ref.current;
+    if (!el || !state.current.isDown) return;
+    const dx = e.clientX - state.current.startX;
+    if (Math.abs(dx) > 3) state.current.moved = true;
+    el.scrollLeft = state.current.scrollLeft - dx;
+  }
+
+  function endDrag() {
+    const el = ref.current;
+    state.current.isDown = false;
+    if (el) el.classList.remove("cursor-grabbing");
+  }
+
+  // Evita que o clique de arraste dispare o onClick do botão logo abaixo do dedo/mouse.
+  function onClickCapture(e) {
+    if (state.current.moved) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }
+
+  return {
+    ref,
+    onMouseDown: onPointerDown,
+    onMouseMove: onPointerMove,
+    onMouseUp: endDrag,
+    onMouseLeave: endDrag,
+    onClickCapture,
+  };
+}
+
 const LightboxContext = createContext(() => {});
 
 function ZoomableImage({ src, alt, className }) {
@@ -2048,6 +2099,8 @@ function SensitivityMatcher() {
 }
 
 function AccelTools() {
+  const [subCat, setSubCat] = useState("ferramentas");
+
   return (
     <div>
       <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5 mb-6">
@@ -2057,6 +2110,30 @@ function AccelTools() {
         </p>
       </div>
 
+      <div className="flex gap-0.5 bg-[#0c0c0e] border border-[#201f24] rounded-[9px] p-0.5 mb-6 w-fit">
+        <button
+          onClick={() => setSubCat("ferramentas")}
+          className={
+            "border-none px-4 py-2 rounded-md text-[13px] font-semibold cursor-pointer transition-colors " +
+            (subCat === "ferramentas" ? "bg-[#201f24] text-[#f1ecff]" : "bg-transparent text-[#9a95a8]")
+          }
+        >
+          Downloads & Configs
+        </button>
+        <button
+          onClick={() => setSubCat("gerador")}
+          className={
+            "border-none px-4 py-2 rounded-md text-[13px] font-semibold cursor-pointer transition-colors " +
+            (subCat === "gerador" ? "bg-[#201f24] text-[#f1ecff]" : "bg-transparent text-[#9a95a8]")
+          }
+        >
+          Gerador de Config
+        </button>
+      </div>
+
+      {subCat === "gerador" ? (
+        <AccelConfigGenerator />
+      ) : (
       <div className="grid gap-4 lg:grid-cols-2">
         {ACCEL_TOOLS.map((tool) => (
           <div key={tool.id} className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5 flex flex-col gap-3">
@@ -2098,6 +2175,7 @@ function AccelTools() {
           </div>
         ))}
       </div>
+      )}
     </div>
   );
 }
@@ -2185,6 +2263,37 @@ function computeRawAccelConfig({ focus, sensLevel, dpi, polling, aggressiveness,
 
   const inputOffset = offsetPref === "depois" ? Math.round(6 + 6 * aggr) : 0;
 
+  // Campos presentes na tela principal do RawAccel, fora do menu de curva:
+  // Sens Multiplier, Y/X Ratio, Rotation (com "Lock X & Y" travando a razão
+  // em 1) e Angle Snapping (dentro do menu "Anisotropy"). Mantemos neutros
+  // por padrão — não alteram a curva calculada; o usuário pode destravar e
+  // ajustar por conta própria.
+  const yxRatio = 1.0;
+  const rotation = 0;
+  const angleSnapping = 0;
+  const lockXY = true;
+
+  // Parâmetros específicos de cada modo de curva. No modo "Jump" o RawAccel
+  // não usa Growth/Cap — usa Input (velocidade de entrada, em contagens/ms,
+  // onde o salto acontece), Output (multiplicador de sensibilidade nesse
+  // ponto) e Smooth (largura da suavização da transição, 0–1).
+  let params;
+  if (mode === "Jump") {
+    const input = Math.round(14 + 8 * aggr);
+    const output = Number(capValue.toFixed(2));
+    const smooth = Number(Math.min(1, 0.5 + 0.15 * aggr).toFixed(2));
+    params = [
+      { label: "Input", value: input, note: "Velocidade de entrada (contagens/ms) onde o salto de sensibilidade acontece." },
+      { label: "Output", value: output, note: "Multiplicador de sensibilidade aplicado a partir do Input." },
+      { label: "Smooth", value: smooth, note: "Suaviza a transição do salto em vez de um degrau abrupto (0 = sem suavização)." },
+    ];
+  } else {
+    params = [
+      { label: growthLabel, value: Number(growth.toFixed(3)), note: "Quão rápido a sensibilidade cresce com a velocidade do movimento." },
+      { label: "Cap Type / Cap", value: `Output · ${Number(capValue.toFixed(2))}x`, note: "Limita pelo resultado final; é a sensibilidade máxima que a curva pode atingir." },
+    ];
+  }
+
   return {
     mode,
     growthLabel,
@@ -2193,9 +2302,14 @@ function computeRawAccelConfig({ focus, sensLevel, dpi, polling, aggressiveness,
     capValue: Number(capValue.toFixed(2)),
     inputOffset,
     sensMultiplier: 1.0,
+    yxRatio,
+    rotation,
+    angleSnapping,
+    lockXY,
     gain: focus !== "flick",
     dpi: dpiNum,
     polling,
+    params,
   };
 }
 
@@ -2216,11 +2330,13 @@ function RawAccelGenerator() {
     `RawAccel — config gerada\n` +
     `Curve Type: ${cfg.mode}\n` +
     `Sens Multiplier: ${cfg.sensMultiplier}\n` +
+    `Y/X Ratio: ${cfg.yxRatio}\n` +
+    `Rotation: ${cfg.rotation}\n` +
+    `Lock X & Y: ${cfg.lockXY ? "On" : "Off"}\n` +
     `Gain: ${cfg.gain ? "On" : "Off"}\n` +
-    `${cfg.growthLabel}: ${cfg.growth}\n` +
-    `Cap Type: ${cfg.capType}\n` +
-    `Cap: ${cfg.capValue}\n` +
+    cfg.params.map((p) => `${p.label}: ${p.value}`).join("\n") + "\n" +
     `Input Offset: ${cfg.inputOffset}\n` +
+    `Angle Snapping: ${cfg.angleSnapping}\n` +
     `DPI: ${cfg.dpi} | Polling: ${cfg.polling}Hz`;
 
   return (
@@ -2297,15 +2413,19 @@ function RawAccelGenerator() {
         </div>
         <ConfigParamRow label="Curve Type" value={cfg.mode} note="O tipo de curva de aceleração no RawAccel." />
         <ConfigParamRow label="Sens Multiplier" value={cfg.sensMultiplier} note="Mantém sua sensibilidade base intacta; a curva faz o resto." />
+        <ConfigParamRow label="Y/X Ratio" value={cfg.yxRatio} note="Razão entre sensibilidade vertical e horizontal." />
+        <ConfigParamRow label="Rotation" value={cfg.rotation} note="Rotaciona o vetor de input do mouse (graus)." />
+        <ConfigParamRow label="Lock X & Y" value={cfg.lockXY ? "On" : "Off"} note="Trava o Y/X Ratio em 1 pra manter a mesma curva nos dois eixos." />
         <ConfigParamRow label="Gain" value={cfg.gain ? "On" : "Off"} note="Suaviza a transição pro cap em vez de um corte abrupto." />
-        <ConfigParamRow label={cfg.growthLabel} value={cfg.growth} note="Quão rápido a sensibilidade cresce com a velocidade do movimento." />
-        <ConfigParamRow label="Cap Type" value={cfg.capType} note="Limita pelo resultado final (sensibilidade de saída)." />
-        <ConfigParamRow label="Cap" value={`${cfg.capValue}x`} note="Sensibilidade máxima que a curva pode atingir num flick rápido." />
+        {cfg.params.map((p) => (
+          <ConfigParamRow key={p.label} label={p.label} value={p.value} note={p.note} />
+        ))}
         <ConfigParamRow label="Input Offset" value={cfg.inputOffset} note="Velocidade mínima de input antes da aceleração começar a agir." />
+        <ConfigParamRow label="Angle Snapping" value={cfg.angleSnapping} note="Corrige pequenos desvios de ângulo em linhas retas (dentro do menu Anisotropy). 0 = desligado." />
         <p className="text-[11px] text-[#5c5768] mt-3 leading-relaxed">
           Abra o RawAccel, cole esses valores nos campos correspondentes e teste primeiro no desktop
           (movimentos lentos e flicks) antes de levar pro jogo. Ajuste fino: se sentir "carro andando sozinho"
-          no tracking, reduza o {cfg.growthLabel.split(" ")[0]}; se os flicks ainda estiverem curtos, suba o Cap.
+          no tracking, reduza o {cfg.growthLabel.split(" ")[0]}; se os flicks ainda estiverem curtos, suba o Output/Cap.
         </p>
       </div>
     </div>
@@ -2345,13 +2465,28 @@ function computeInterAccelConfig({ focus, aggressiveness, offsetPref }) {
 
   const offset = offsetPref === "depois" ? Math.round(6 + 6 * aggr) : 0;
 
+  // Campos do InterGUI que ficam fora do menu de curva (visíveis na tela
+  // principal, ver imagem do Intercept Mouse Accel Filter Config): Sensitivity
+  // (multiplicador base, aplicado ANTES da curva), Speed Cap (teto de
+  // velocidade de input, 0 = sem limite), Pre-Scale X/Y (escala aplicada
+  // antes da curva, útil pra corrigir mouse pads/monitores não quadrados) e
+  // Post-Scale X/Y (escala aplicada depois da curva — o que a config antiga
+  // chamava só de "postScale", agora separado por eixo). Angle Snapping e
+  // Angle controlam a correção de ângulo em linhas retas.
   return {
     mode,
+    sensitivity: 1.0,
     accel: Number(accel.toFixed(3)),
     power,
     sensCap: Number(sensCap.toFixed(2)),
+    speedCap: 0,
     offset,
-    postScale: 1.0,
+    preScaleX: 1.0,
+    preScaleY: 1.0,
+    postScaleX: 1.0,
+    postScaleY: 1.0,
+    angleSnapping: 0,
+    angle: 0,
   };
 }
 
@@ -2367,12 +2502,19 @@ function InterAccelGenerator() {
 
   const summaryText =
     `InterAccel — config gerada\n` +
-    `Mode: ${cfg.mode}\n` +
-    `Post-Scale X/Y: ${cfg.postScale}\n` +
+    `AccelMode: ${cfg.mode}\n` +
+    `Sensitivity: ${cfg.sensitivity}\n` +
     `Acceleration: ${cfg.accel}\n` +
     (cfg.power ? `Power: ${cfg.power}\n` : "") +
     `Sensitivity Cap: ${cfg.sensCap}\n` +
-    `Offset: ${cfg.offset}`;
+    `Speed Cap: ${cfg.speedCap}\n` +
+    `Offset: ${cfg.offset}\n` +
+    `Pre-Scale X: ${cfg.preScaleX}\n` +
+    `Pre-Scale Y: ${cfg.preScaleY}\n` +
+    `Post-Scale X: ${cfg.postScaleX}\n` +
+    `Post-Scale Y: ${cfg.postScaleY}\n` +
+    `AngleSnapping: ${cfg.angleSnapping}\n` +
+    `Angle: ${cfg.angle}`;
 
   return (
     <div className="grid gap-4 lg:grid-cols-2">
@@ -2419,12 +2561,19 @@ function InterAccelGenerator() {
           <h3 className="text-sm font-bold text-[#f1ecff] m-0">Sua config gerada</h3>
           <CopyButton code={summaryText} />
         </div>
-        <ConfigParamRow label="Mode" value={cfg.mode} note="Curva de aceleração usada pelo InterAccel." />
-        <ConfigParamRow label="Post-Scale X/Y" value={cfg.postScale} note="Multiplicador de sensibilidade base, aplicado antes da curva." />
+        <ConfigParamRow label="AccelMode" value={cfg.mode} note="Curva de aceleração usada pelo InterAccel." />
+        <ConfigParamRow label="Sensitivity" value={cfg.sensitivity} note="Multiplicador de sensibilidade base, aplicado antes da curva." />
         <ConfigParamRow label="Acceleration" value={cfg.accel} note="Controla quão rápido a sensibilidade sobe com a velocidade do mouse." />
         {cfg.power && <ConfigParamRow label="Power" value={cfg.power} note="Expoente da curva no modo Original — quanto maior, mais agressiva." />}
         <ConfigParamRow label="Sensitivity Cap" value={`${cfg.sensCap}x`} note="Limite máximo de multiplicador de sensibilidade." />
+        <ConfigParamRow label="Speed Cap" value={cfg.speedCap} note="Teto de velocidade de input considerada pela curva. 0 = sem limite." />
         <ConfigParamRow label="Offset" value={cfg.offset} note="Velocidade mínima antes da curva começar a agir." />
+        <ConfigParamRow label="Pre-Scale X" value={cfg.preScaleX} note="Escala aplicada ao eixo X antes da curva de aceleração." />
+        <ConfigParamRow label="Pre-Scale Y" value={cfg.preScaleY} note="Escala aplicada ao eixo Y antes da curva de aceleração." />
+        <ConfigParamRow label="Post-Scale X" value={cfg.postScaleX} note="Escala aplicada ao eixo X depois da curva de aceleração." />
+        <ConfigParamRow label="Post-Scale Y" value={cfg.postScaleY} note="Escala aplicada ao eixo Y depois da curva de aceleração." />
+        <ConfigParamRow label="AngleSnapping" value={cfg.angleSnapping} note="Corrige pequenos desvios de ângulo em linhas retas. 0 = desligado." />
+        <ConfigParamRow label="Angle" value={cfg.angle} note="Rotação do vetor de input do mouse (graus)." />
         <p className="text-[11px] text-[#5c5768] mt-3 leading-relaxed">
           No InterGUI, abra o menu de configuração manual e insira esses valores. Teste com
           "FancyOutput" no console (veja o README do InterAccel) se quiser ver os números em
@@ -2440,14 +2589,11 @@ function AccelConfigGenerator() {
 
   return (
     <div>
-      <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5 mb-6">
-        <h2 className="text-[17px] font-bold m-0 mb-1">Gerador de Config — RawAccel / InterAccel</h2>
-        <p className="text-[#5c5768] text-[13px] m-0">
-          Responda algumas perguntas sobre seu estilo de jogo e a gente monta uma config inicial de
-          aceleração de mouse pra você testar e ajustar. Cada categoria (RawAccel e InterAccel) tem
-          sua própria lógica e parâmetros.
-        </p>
-      </div>
+      <p className="text-[#5c5768] text-[13px] mb-5">
+        Responda algumas perguntas sobre seu estilo de jogo e a gente monta uma config inicial de
+        aceleração de mouse pra você testar e ajustar. Cada categoria (RawAccel e InterAccel) tem
+        sua própria lógica e parâmetros.
+      </p>
 
       <div className="flex gap-0.5 bg-[#0c0c0e] border border-[#201f24] rounded-[9px] p-0.5 mb-5 w-fit">
         <button
@@ -2602,6 +2748,12 @@ function SensitivityConverter() {
             A sensibilidade do FiveM precisa estar entre {FIVEM_SENSI_MIN} e {FIVEM_SENSI_MAX}.
           </p>
         )}
+        {sensiValid && !Number.isInteger(sensiNum) && (
+          <p className="text-[#9a95a8] text-xs mt-3 mb-0">
+            Dica: no jogo, a sensibilidade do FiveM (profile_mouseOnFootScale) só aceita números
+            inteiros — se {sensiNum} não for um valor que você já usa de outro lugar, arredonde.
+          </p>
+        )}
       </div>
 
       <div className="bg-[#0c0c0e] border border-[#201f24] rounded-[10px] p-5 flex items-center justify-between gap-4 flex-wrap">
@@ -2651,10 +2803,13 @@ const FIVEM_TARGET_CM = {
   hibrido: { baixa: 47, media: 34, alta: 24 },
 };
 
+// FiveM (via profile_mouseOnFootScale, digitado no console F8) só aceita
+// valores INTEIROS de sensibilidade — não existe "4.5" dentro do jogo. Por
+// isso a busca varre apenas números inteiros entre o mínimo e o máximo.
 function findFivemSensiForDistance(dpi, targetCm) {
   let best = null;
   let bestDiff = Infinity;
-  for (let s = FIVEM_SENSI_MIN; s <= FIVEM_SENSI_MAX; s += 0.5) {
+  for (let s = FIVEM_SENSI_MIN; s <= FIVEM_SENSI_MAX; s += 1) {
     const dist = calcularDistanceFiveM(dpi, s);
     if (dist === null) continue;
     const diff = Math.abs(dist - targetCm);
@@ -2679,7 +2834,14 @@ function FiveMSensitivityGenerator() {
     const sensi = findFivemSensiForDistance(dpiNum, targetCm);
     if (sensi === null) return null;
     const actualCm = calcularDistanceFiveM(dpiNum, sensi);
-    return { targetCm, sensi, actualCm };
+    // Se o melhor resultado encostou no limite (-50 ou 50) e ainda assim
+    // ficou longe do alvo, esse DPI não consegue chegar na sensação
+    // desejada só com a sensibilidade do FiveM — sugerir "50" (ou "-50")
+    // nesse caso é enganoso, então sinalizamos e recomendamos trocar o DPI.
+    const atBoundary = sensi === FIVEM_SENSI_MIN || sensi === FIVEM_SENSI_MAX;
+    const relError = Math.abs(actualCm - targetCm) / targetCm;
+    const unreachable = atBoundary && relError > 0.12;
+    return { targetCm, sensi, actualCm, unreachable };
   }, [dpiNum, focus, sensLevel]);
 
   return (
@@ -2739,13 +2901,27 @@ function FiveMSensitivityGenerator() {
               <div className="text-xs text-[#5c5768]">
                 ≈ {result.actualCm} cm/360° (alvo: {result.targetCm} cm)
               </div>
-              <CopyButton code={String(result.sensi)} />
+              <div className="bg-[#000000] border border-[#201f24] rounded-md px-3 py-1.5 text-xs font-mono text-[#c084fc]">
+                profile_mouseOnFootScale {result.sensi}
+              </div>
+              <CopyButton code={`profile_mouseOnFootScale ${result.sensi}`} />
             </>
+          )}
+          {result && result.unreachable && (
+            <div className="flex items-start gap-2 bg-[#2a1414] border border-[#5c2323] text-[#ff9a9a] rounded-[10px] px-3 py-2.5 text-xs mt-1 text-left">
+              <ShieldAlert size={14} className="flex-shrink-0 mt-0.5" />
+              Nesse DPI, a sensibilidade do FiveM já bateu no limite ({result.sensi}) e ainda assim
+              não chega perto da sensação que você pediu. Sensibilidade do FiveM só aceita números
+              inteiros de {FIVEM_SENSI_MIN} a {FIVEM_SENSI_MAX} — pra alcançar o alvo real, ajuste o
+              DPI do seu mouse (menor DPI = precisa de sensi mais alta; maior DPI = sensi mais baixa)
+              e gere de novo.
+            </div>
           )}
           <p className="text-[11px] text-[#5c5768] mt-2 leading-relaxed">
             Comece com esse valor e ajuste pra cima ou pra baixo aos poucos — o número é um ponto
-            de partida calculado, não uma regra fixa. O que importa é conseguir alcançar todos os
-            cantos da tela sem levantar o mouse e ainda manter controle nos ajustes finos.
+            de partida calculado, não uma regra fixa. Sensibilidade do FiveM só aceita valores
+            inteiros (sem casas decimais). O que importa é conseguir alcançar todos os cantos da
+            tela sem levantar o mouse e ainda manter controle nos ajustes finos.
           </p>
         </div>
       </div>
@@ -4285,12 +4461,14 @@ function IARoutineGenerator() {
 export default function AimTrainingPlaylists() {
   const [authenticated, setAuthenticated] = useState(false);
   const [entered, setEntered] = useState(false);
-  const [page, setPage] = useState("playlists"); // playlists | sensitivity | resources | accel | rotina | aimlab | tracking | sensimatcher | kovaaks | iaroutine | iavideo
+  const [page, setPage] = useState("playlists"); // playlists | sensitivity | resources | accel | rotina | aimlab | tracking | sensimatcher | kovaaks | fivemgen | iaroutine | iavideo
   const [search, setSearch] = useState("");
   const [activeCat, setActiveCat] = useState("all");
   const [view, setView] = useState("table");
   const [expanded, setExpanded] = useState({});
   const [lightbox, setLightbox] = useState(null);
+  const navScroll = useDragScroll();
+  const catScroll = useDragScroll();
 
   function openLightbox(src, alt) {
     setLightbox({ src, alt });
@@ -4358,11 +4536,14 @@ export default function AimTrainingPlaylists() {
             </div>
           </div>
 
-          <div className="mt-4 flex flex-wrap gap-2">
+          <div
+            {...navScroll}
+            className="mt-4 flex flex-nowrap gap-2 overflow-x-auto pb-1 cursor-grab select-none scrollbar-none"
+          >
             <button
               onClick={() => setPage("playlists")}
               className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap flex-shrink-0 " +
                 (page === "playlists"
                   ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
@@ -4373,7 +4554,7 @@ export default function AimTrainingPlaylists() {
             <button
               onClick={() => setPage("sensitivity")}
               className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap flex-shrink-0 " +
                 (page === "sensitivity"
                   ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
@@ -4384,7 +4565,7 @@ export default function AimTrainingPlaylists() {
             <button
               onClick={() => setPage("resources")}
               className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap flex-shrink-0 " +
                 (page === "resources"
                   ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
@@ -4395,7 +4576,7 @@ export default function AimTrainingPlaylists() {
             <button
               onClick={() => setPage("accel")}
               className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap flex-shrink-0 " +
                 (page === "accel"
                   ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
@@ -4406,7 +4587,7 @@ export default function AimTrainingPlaylists() {
             <button
               onClick={() => setPage("rotina")}
               className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap flex-shrink-0 " +
                 (page === "rotina"
                   ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
@@ -4417,7 +4598,7 @@ export default function AimTrainingPlaylists() {
             <button
               onClick={() => setPage("aimlab")}
               className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap flex-shrink-0 " +
                 (page === "aimlab"
                   ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
@@ -4428,7 +4609,7 @@ export default function AimTrainingPlaylists() {
             <button
               onClick={() => setPage("tracking")}
               className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap flex-shrink-0 " +
                 (page === "tracking"
                   ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
@@ -4439,7 +4620,7 @@ export default function AimTrainingPlaylists() {
             <button
               onClick={() => setPage("sensimatcher")}
               className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap flex-shrink-0 " +
                 (page === "sensimatcher"
                   ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
@@ -4450,7 +4631,7 @@ export default function AimTrainingPlaylists() {
             <button
               onClick={() => setPage("kovaaks")}
               className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap flex-shrink-0 " +
                 (page === "kovaaks"
                   ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
@@ -4459,20 +4640,9 @@ export default function AimTrainingPlaylists() {
               Consultar Perfil
             </button>
             <button
-              onClick={() => setPage("accelgen")}
-              className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
-                (page === "accelgen"
-                  ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
-                  : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
-              }
-            >
-              Gerador de Accel
-            </button>
-            <button
               onClick={() => setPage("fivemgen")}
               className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap flex-shrink-0 " +
                 (page === "fivemgen"
                   ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
@@ -4483,7 +4653,7 @@ export default function AimTrainingPlaylists() {
             <button
               onClick={() => setPage("iaroutine")}
               className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap flex-shrink-0 " +
                 (page === "iaroutine"
                   ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
@@ -4494,7 +4664,7 @@ export default function AimTrainingPlaylists() {
             <button
               onClick={() => setPage("iavideo")}
               className={
-                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap " +
+                "inline-flex items-center gap-1.5 border rounded-[9px] px-3.5 py-2 text-[13px] font-semibold cursor-pointer transition-colors whitespace-nowrap flex-shrink-0 " +
                 (page === "iavideo"
                   ? "border-[#a855f7] text-[#f1ecff] bg-[#a855f7]/[0.15]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e] hover:text-[#f1ecff]")
@@ -4542,12 +4712,15 @@ export default function AimTrainingPlaylists() {
             </div>
           </div>
 
-          <div className="mt-6 flex gap-2 flex-wrap">
+          <div
+            {...catScroll}
+            className="mt-6 flex gap-2 flex-nowrap overflow-x-auto pb-1 cursor-grab select-none scrollbar-none"
+          >
             <button
               onClick={() => setActiveCat("all")}
               style={{ "--accent": "#f1ecff" }}
               className={
-                "inline-flex items-center gap-1.5 border rounded-full px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors " +
+                "inline-flex items-center gap-1.5 border rounded-full px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors flex-shrink-0 " +
                 (activeCat === "all"
                   ? "border-[#f1ecff] text-[#f1ecff] bg-white/[0.08]"
                   : "border-[#201f24] text-[#9a95a8] bg-[#0c0c0e]")
@@ -4560,7 +4733,7 @@ export default function AimTrainingPlaylists() {
               <button
                 key={cat.cat}
                 onClick={() => setActiveCat(cat.cat)}
-                className="inline-flex items-center gap-1.5 border rounded-full px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors"
+                className="inline-flex items-center gap-1.5 border rounded-full px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors flex-shrink-0"
                 style={{
                   borderColor: activeCat === cat.cat ? cat.accent : "#201f24",
                   color: activeCat === cat.cat ? "#f1ecff" : "#9a95a8",
@@ -4586,7 +4759,6 @@ export default function AimTrainingPlaylists() {
         {page === "tracking" && <Tracking />}
         {page === "sensimatcher" && <SensitivityMatcher />}
         {page === "kovaaks" && <KovaaksProfileLookup />}
-        {page === "accelgen" && <AccelConfigGenerator />}
         {page === "fivemgen" && <FiveMSensitivityGenerator />}
         {page === "iaroutine" && <IARoutineGenerator />}
         {page === "iavideo" && <IAVideoAnalyzer />}
