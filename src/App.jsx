@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect, useRef, createContext, useContext } from "react";
-import { Search, X, ChevronRight, Copy, Check, User, Lock, MessageCircle, ArrowRight, ZoomIn, KeyRound, Loader2, ShieldAlert, Users, Video, UploadCloud, Clock, AlertTriangle, RefreshCw } from "lucide-react";
+import { Search, X, ChevronRight, Copy, Check, User, Lock, MessageCircle, ArrowRight, ZoomIn, KeyRound, Loader2, ShieldAlert, Users, Video, UploadCloud, Clock, AlertTriangle, RefreshCw, LogOut } from "lucide-react";
 import {
   RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar,
   PieChart, Pie, Cell,
@@ -1004,6 +1004,53 @@ const AUTH_STEPS = {
   REGISTER: "register",
 };
 
+// ============================================================================
+// Sessão local (24h): como o login não é feito via Supabase Auth (é um RPC
+// próprio de usuário/senha vinculado ao HWID), não existe um token de sessão
+// vindo do servidor. Pra evitar pedir login de novo a cada F5, guardamos no
+// localStorage o horário do login + o HWID do dispositivo, e consideramos a
+// sessão válida por 24h (e só nesse mesmo dispositivo). Passado esse prazo
+// (ou se o HWID salvo não bater mais), a sessão expira e o login é pedido de
+// novo — igual a um "desloga sozinho depois de 24h".
+// ============================================================================
+const SESSION_STORAGE_KEY = "__atk_session";
+const SESSION_DURATION_MS = 24 * 60 * 60 * 1000; // 24 horas
+
+function readStoredSession() {
+  try {
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.loggedInAt || !parsed?.deviceId) return null;
+    if (Date.now() - parsed.loggedInAt > SESSION_DURATION_MS) {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredSession(deviceId) {
+  try {
+    localStorage.setItem(
+      SESSION_STORAGE_KEY,
+      JSON.stringify({ deviceId, loggedInAt: Date.now() })
+    );
+  } catch {
+    // localStorage pode estar bloqueado (modo privado, etc.)
+  }
+}
+
+function clearStoredSession() {
+  try {
+    localStorage.removeItem(SESSION_STORAGE_KEY);
+  } catch {
+    // noop
+  }
+}
+
 function LoginScreen({ onSuccess }) {
   const [step, setStep] = useState(AUTH_STEPS.LOGIN);
   const [deviceId, setDeviceId] = useState(null);
@@ -1082,7 +1129,7 @@ function LoginScreen({ onSuccess }) {
       return;
     }
 
-    onSuccess();
+    onSuccess(deviceId);
   }
 
   async function handleValidateKey(e) {
@@ -3395,6 +3442,8 @@ function KovaaksProfileLookup() {
   const [steamProfile, setSteamProfile] = useState(null);
   const [selectedBenchmarkId, setSelectedBenchmarkId] = useState(null);
   const [benchmarkResult, setBenchmarkResult] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState(null);
 
   // --- Comparar com outro SteamID ------------------------------------------
   const [compareInput, setCompareInput] = useState("");
@@ -3453,6 +3502,7 @@ function KovaaksProfileLookup() {
     try {
       const data = await callLookup(steamInput, benchmarkId);
       setBenchmarkResult(data.benchmark);
+      setLastUpdated(Date.now());
     } catch (err) {
       console.error(err);
       setError(err.message || "Erro ao buscar o benchmark. Tente novamente em instantes.");
@@ -3460,6 +3510,65 @@ function KovaaksProfileLookup() {
       setLoadingBenchmark(false);
     }
   }
+
+  // ==========================================================================
+  // Atualização automática em tempo real: a cada POLL_INTERVAL_MS, refaz a
+  // consulta pra API do KovaaK's em segundo plano (sem mostrar o loading de
+  // tela cheia) e atualiza a tabela/gráficos com a pontuação mais recente —
+  // sem precisar dar F5. Os refs evitam recriar o timer toda vez que o
+  // usuário digita no campo de comparação.
+  // ==========================================================================
+  const compareInputRef = useRef(compareInput);
+  const compareProfileRef = useRef(compareProfile);
+  useEffect(() => { compareInputRef.current = compareInput; }, [compareInput]);
+  useEffect(() => { compareProfileRef.current = compareProfile; }, [compareProfile]);
+
+  async function refreshBenchmarkInBackground() {
+    if (selectedBenchmarkId == null || !steamInput.trim()) return;
+    setRefreshing(true);
+    try {
+      const data = await callLookup(steamInput, selectedBenchmarkId);
+      setBenchmarkResult(data.benchmark);
+      setLastUpdated(Date.now());
+    } catch (err) {
+      console.error("Falha ao atualizar benchmark em segundo plano:", err);
+    } finally {
+      setRefreshing(false);
+    }
+
+    if (compareProfileRef.current && compareInputRef.current.trim()) {
+      try {
+        const cdata = await callLookup(compareInputRef.current, selectedBenchmarkId);
+        setCompareProfile(cdata.steam);
+        setCompareBenchmarkResult(cdata.benchmark);
+      } catch (err) {
+        console.error("Falha ao atualizar comparação em segundo plano:", err);
+      }
+    }
+  }
+
+  const refreshRef = useRef(refreshBenchmarkInBackground);
+  useEffect(() => {
+    refreshRef.current = refreshBenchmarkInBackground;
+  });
+
+  useEffect(() => {
+    if (selectedBenchmarkId == null || !steamProfile) return;
+
+    const POLL_INTERVAL_MS = 30000; // 30s
+    let cancelled = false;
+    let timeoutId = setTimeout(function tick() {
+      if (cancelled) return;
+      refreshRef.current().finally(() => {
+        if (!cancelled) timeoutId = setTimeout(tick, POLL_INTERVAL_MS);
+      });
+    }, POLL_INTERVAL_MS);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timeoutId);
+    };
+  }, [selectedBenchmarkId, steamProfile]);
 
   async function handleCompareSubmit(e) {
     e.preventDefault();
@@ -3683,6 +3792,29 @@ function KovaaksProfileLookup() {
                     #{benchmarkResult.overall_rank ?? "—"}
                   </div>
                 </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-3 mb-6 -mt-3 text-[11px] text-[#5c5768]">
+                {refreshing ? (
+                  <span className="inline-flex items-center gap-1.5 text-[#a855f7]">
+                    <RefreshCw size={11} className="animate-spin" /> Atualizando pontuação…
+                  </span>
+                ) : (
+                  lastUpdated && (
+                    <span>
+                      Atualizado às {new Date(lastUpdated).toLocaleTimeString("pt-BR")} · atualiza sozinho a cada 30s
+                    </span>
+                  )
+                )}
+                <button
+                  type="button"
+                  onClick={refreshBenchmarkInBackground}
+                  disabled={refreshing}
+                  className="inline-flex items-center gap-1 font-semibold text-[#9a95a8] hover:text-[#f1ecff] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  title="Atualizar agora"
+                >
+                  <RefreshCw size={12} className={refreshing ? "animate-spin" : ""} /> Atualizar agora
+                </button>
               </div>
 
               <div className="mb-6">
@@ -4460,7 +4592,41 @@ function IARoutineGenerator() {
 
 export default function AimTrainingPlaylists() {
   const [authenticated, setAuthenticated] = useState(false);
+  const [checkingSession, setCheckingSession] = useState(true);
   const [entered, setEntered] = useState(false);
+
+  // Ao carregar a página (ou dar F5), verifica se já existe uma sessão local
+  // válida (mesmo HWID + menos de 24h desde o login) antes de mostrar a tela
+  // de login. Isso evita pedir login toda vez que a página é atualizada.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const stored = readStoredSession();
+      if (!stored) {
+        if (!cancelled) setCheckingSession(false);
+        return;
+      }
+      const id = await getDeviceId();
+      if (cancelled) return;
+      if (stored.deviceId === id) {
+        setAuthenticated(true);
+        setTimeout(() => setEntered(true), 30);
+      } else {
+        // sessão salva não bate com o dispositivo atual: descarta
+        clearStoredSession();
+      }
+      setCheckingSession(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  function handleLogout() {
+    clearStoredSession();
+    setEntered(false);
+    setAuthenticated(false);
+  }
   const [page, setPage] = useState("playlists"); // playlists | sensitivity | resources | accel | rotina | aimlab | tracking | sensimatcher | kovaaks | fivemgen | iaroutine | iavideo
   const [search, setSearch] = useState("");
   const [activeCat, setActiveCat] = useState("all");
@@ -4497,8 +4663,21 @@ export default function AimTrainingPlaylists() {
     setExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
   }
 
+  if (checkingSession) {
+    // Evita piscar a tela de login enquanto verifica se já existe sessão válida.
+    return <div className="min-h-screen bg-black" />;
+  }
+
   if (!authenticated) {
-    return <LoginScreen onSuccess={() => { setAuthenticated(true); setTimeout(() => setEntered(true), 30); }} />;
+    return (
+      <LoginScreen
+        onSuccess={(deviceId) => {
+          writeStoredSession(deviceId);
+          setAuthenticated(true);
+          setTimeout(() => setEntered(true), 30);
+        }}
+      />
+    );
   }
 
   return (
@@ -4533,6 +4712,13 @@ export default function AimTrainingPlaylists() {
             <div className="flex gap-5 items-center text-[#9a95a8] text-[13px] whitespace-nowrap">
               <span><b className="text-[#f1ecff] text-[15px] font-bold">{totalCount}</b> playlists</span>
               <span><b className="text-[#f1ecff] text-[15px] font-bold">{CATEGORIES.length}</b> categorias</span>
+              <button
+                onClick={handleLogout}
+                className="inline-flex items-center gap-1.5 text-[#5c5768] hover:text-[#f1ecff] font-semibold cursor-pointer transition-colors"
+                title="Sair"
+              >
+                <LogOut size={14} /> Sair
+              </button>
             </div>
           </div>
 
