@@ -1121,6 +1121,8 @@ function LoginScreen({ onSuccess }) {
       const reason = result?.reason;
       if (reason === "acesso_nao_autorizado") {
         setError("Acesso não autorizado: esta conta está vinculada a outro dispositivo.");
+      } else if (reason === "acesso_expirado") {
+        setError("Sua key expirou. Fale com o suporte para renovar seu acesso.");
       } else {
         setError("Usuário ou senha incorretos.");
       }
