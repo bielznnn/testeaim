@@ -11,7 +11,7 @@ const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*", // troque pelo seu domínio em produção
-  "Access-Control-Allow-Headers": "authorization, x-hwid, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-hwid, x-session-token, content-type, apikey, x-client-info",
 };
 
 Deno.serve(async (req) => {
