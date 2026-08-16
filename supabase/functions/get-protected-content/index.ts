@@ -34,6 +34,14 @@ Deno.serve(async (req) => {
 
     // Revalida no banco — a Edge Function nunca confia em nada vindo do
     // cliente sem checar contra o Postgres primeiro.
+    //
+    // Nota sobre IP: validate_session() também atualiza o IP da sessão via
+    // get_request_ip() no Postgres, mas quando chamado a partir DAQUI o IP
+    // capturado é o desta Edge Function (server-to-server), não o do
+    // navegador do usuário — isso é esperado e não é um problema, porque o
+    // IP "de verdade" já foi registrado no login (login_account) e na
+    // revalidação de sessão feita direto do browser no mount do app
+    // (revalidateSession -> supabase.rpc, sem passar por Edge Function).
     const { data: validation, error: validationError } = await admin.rpc(
       "validate_session",
       { p_token: token, p_hwid: hwid }
