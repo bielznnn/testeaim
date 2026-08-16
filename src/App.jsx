@@ -11,6 +11,65 @@ import { getDeviceId } from "./lib/fingerprint";
 const LOGO_URL = "https://i.pinimg.com/736x/0c/e2/fe/0ce2fe87d48974a5310c09bca66acadf.jpg";
 
 // ============================================================================
+// ContentContext — conteúdo pago (rotinas, categorias, benchmarks) NÃO fica
+// mais dentro do bundle JS público. Ele é buscado na Edge Function
+// get-protected-content, que só devolve algo depois de validar a sessão
+// (token + HWID) direto no Postgres. Sem sessão válida, o JSON nem sai do
+// servidor — diferente do modelo antigo (if (!authenticated) escondendo
+// dado que já tinha sido baixado por qualquer visitante).
+// ============================================================================
+const ContentContext = createContext({
+  content: null,
+  loading: true,
+  error: null,
+});
+
+function useProtectedContent() {
+  return useContext(ContentContext);
+}
+
+async function fetchProtectedContent(sessionToken, hwid) {
+  const functionsUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/get-protected-content`;
+  const res = await fetch(functionsUrl, {
+    method: "GET",
+    headers: {
+      "x-session-token": sessionToken,
+      "x-hwid": hwid,
+    },
+  });
+  if (!res.ok) {
+    throw new Error(`protected_content_fetch_failed_${res.status}`);
+  }
+  const json = await res.json();
+  return json.content;
+}
+
+function ContentProvider({ sessionToken, hwid, children }) {
+  const [state, setState] = useState({ content: null, loading: true, error: null });
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!sessionToken || !hwid) {
+      setState({ content: null, loading: false, error: null });
+      return;
+    }
+    setState((s) => ({ ...s, loading: true, error: null }));
+    fetchProtectedContent(sessionToken, hwid)
+      .then((content) => {
+        if (!cancelled) setState({ content, loading: false, error: null });
+      })
+      .catch((err) => {
+        if (!cancelled) setState({ content: null, loading: false, error: err.message });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionToken, hwid]);
+
+  return <ContentContext.Provider value={state}>{children}</ContentContext.Provider>;
+}
+
+// ============================================================================
 // useDragScroll — permite arrastar (clicar e segurar) uma faixa horizontal
 // pra rolar, sem depender de barra de scroll visível. Usado nas abas de
 // navegação e nos filtros de categoria.
@@ -180,815 +239,7 @@ function ParticleField() {
   return <canvas ref={canvasRef} className="absolute inset-0 w-full h-full pointer-events-none" />;
 }
 
-const CATEGORIES = [
-  {
-    "cat": "Tracking",
-    "accent": "#a855f7",
-    "desc": "Cenários de rastreio contínuo — seguir e ajustar a mira em alvos que se movem sem parar.",
-    "rows": [
-      {
-        "name": "Tracking (Valorant)",
-        "code": "KovaaKsEnragingPeriwinkleDrop",
-        "desc": "Uma combinação de tracking reativo e preciso.",
-        "reason": "Valorant é um jogo de reagir a alguém que dá peek, que está se movendo, ler esse movimento e ajustar a mira à cabeça. Tracking é reagir à mudança de direção do alvo, ler o movimento e ajustar a mira à cabeça. Parece bem parecido, e tracking parece ser a forma mais eficiente de treinar isso, por ser contínuo."
-      },
-      {
-        "name": "Pure G Valorant Suppliment",
-        "code": "KovaaKsTagging90Doublepump",
-        "desc": "Basicamente o tracking reativo do 'Voltaics master fundamentals'.",
-        "reason": "Feita para ser jogada em ordem aleatória, e só completada se você planeja fazer uma sessão longa da rotina PureG Valorant. Senão, jogue por uns dez ou quinze minutos."
-      },
-      {
-        "name": "Tracking Perfection",
-        "code": "KovaaKsBuffingPeachFlash",
-        "desc": "Cenários de tracking de dificuldade média e fácil.",
-        "reason": "Foco na técnica de tracking."
-      },
-      {
-        "name": "Val Track West Proter Easy 2",
-        "code": "KovaaKsChallengingTanSentinel",
-        "desc": "Alguns cenários de tracking preciso.",
-        "reason": "Treina a habilidade de fazer movimentos precisos com os dedos."
-      },
-      {
-        "name": "Easy General Tracking West Proter",
-        "code": "KovaaKsImpactingJebaitedBuy",
-        "desc": "Cenários fáceis de tracking.",
-        "reason": "Feita para ajudar iniciantes em aim training a aprender tracking."
-      },
-      {
-        "name": "Psev Small Tracking",
-        "code": "KovaaKsNerfingCapturedController",
-        "desc": "Cenários pequenos de tracking.",
-        "reason": "Ajuda a aprender a fazer tracking de alvos."
-      },
-      {
-        "name": "Tracking Val",
-        "code": "KovaaKsKillstreakingIndigoGod",
-        "desc": "Cenários de tracking.",
-        "reason": "Ajuda a reagir a alvos e a ter controle preciso."
-      },
-      {
-        "name": "Smooth Tracking",
-        "code": "KovaaKsCampingMiniAfk",
-        "desc": "Cenários suaves de tracking.",
-        "reason": "Aprenda o básico de tracking."
-      },
-      {
-        "name": "Tracking Basic",
-        "code": "KovaaKsChattingNastyNuns",
-        "desc": "Cenários de tracking.",
-        "reason": "Aprenda a fazer tracking."
-      },
-      {
-        "name": "Tracking Val 25",
-        "code": "KovaaKsAdventuringWetFlashbang",
-        "desc": "Uma rotina pesada de tracking preciso.",
-        "reason": "Melhora o controle preciso."
-      },
-      {
-        "name": "2 Hours Slight Edit",
-        "code": "KovaaKsAscendingViscousNano",
-        "desc": "Um pouco mais focada em tracking.",
-        "reason": ""
-      },
-      {
-        "name": "VPD",
-        "code": "KovaaKsFlankingDandelionMain",
-        "desc": "Aprenda a mirar em jogos mais voltados a tracking.",
-        "reason": ""
-      },
-      {
-        "name": "Relaxed Tracking",
-        "code": "KovaaKsNamedroppingDesertsandNuns",
-        "desc": "Cenários de tracking.",
-        "reason": ""
-      },
-      {
-        "name": "25 Min Val Tracking Hard",
-        "code": "KovaaKsScreamingClearedCashdrop",
-        "desc": "Tracking preciso para beneficiar jogadores de Valorant.",
-        "reason": ""
-      }
-    ]
-  },
-  {
-    "cat": "Dynamic",
-    "accent": "#ffb454",
-    "desc": "Clicking dinâmico — alvos que fazem strafe, quicam ou se comportam de forma imprevisível.",
-    "rows": [
-      {
-        "name": "Dynamic (Valorant)",
-        "code": "KovaaKsExitfraggingPetulantSecret",
-        "desc": "Vários cenários dinâmicos, com foco em leitura de alvo, strafe de inimigos e alvos que 'quicam' (parecido com Raze e Jett).",
-        "reason": "Os bots de range não fazem strafe com frequência suficiente, então os cenários dinâmicos trazem mais desafio e mais strafe, embora o treino dentro do jogo continue importante."
-      },
-      {
-        "name": "Dynamic 2",
-        "code": "KovaaKsGearingAlmighty1x1",
-        "desc": "Uma segunda versão, mais intensa, da rotina dinâmica original.",
-        "reason": "Maior desafio para jogadores avançados."
-      },
-      {
-        "name": "Dynamic Easy",
-        "code": "KovaaKsMountingStaticDoublepump",
-        "desc": "Uma variante mais fácil da playlist Dynamic original.",
-        "reason": "Menos desafio para jogadores novos."
-      },
-      {
-        "name": "Valorant and CS Dynamic",
-        "code": "KovaaKsStrikingJitterySkybot",
-        "desc": "Cenários dinâmicos feitos para imitar aspectos da mira de Valorant.",
-        "reason": "O alvo vai e volta, clique nele como faria em Val. Foque em se ajustar aos alvos e acertá-los, sem 'potatoing'."
-      },
-      {
-        "name": "Val Dynamic 25 min Easy",
-        "code": "KovaaKsPoppingFlyGear",
-        "desc": "Alguns cenários dinâmicos para treino de Valorant.",
-        "reason": "Playlist fácil para preencher 25 minutos de dynamic de Val."
-      },
-      {
-        "name": "West Proter Dynamic Predictable",
-        "code": "KovaaKsStrafingSlipperyHipfire",
-        "desc": "Playlist focada em cenários de clicking dinâmico previsível.",
-        "reason": "Foco na habilidade de acertar alvos em movimento sem a distração da leitura aleatória de alvo, necessária na maioria das playlists."
-      },
-      {
-        "name": "Short Dynamic West Proter",
-        "code": "KovaaKsTeleportingSmoothGhostpeeker",
-        "desc": "Playlist dinâmica rápida.",
-        "reason": "Ajuda a praticar dynamic para Valorant e CS."
-      },
-      {
-        "name": "n0tified Dynamic",
-        "code": "KovaaKsStrikingFuchsiaDoublexp",
-        "desc": "Rotina difícil de clicking dinâmico.",
-        "reason": "Fazer as pessoas chorarem."
-      },
-      {
-        "name": "WPV Dynamic Vert",
-        "code": "KovaaKsCrossfiringPrismaticPharmercy",
-        "desc": "Rotina de clicking dinâmico difícil e mais intensa verticalmente.",
-        "reason": "Trabalha a habilidade de clicking dinâmico vertical."
-      },
-      {
-        "name": "WP Dynamic Vert",
-        "code": "KovaaKsCrossfiringPrismaticPharmercy",
-        "desc": "Cenários dinâmicos com leve ênfase em verticalidade.",
-        "reason": "Playlist dinâmica mais equilibrada que a maioria das que eu faço."
-      },
-      {
-        "name": "Predictable Dynamic",
-        "code": "KovaaKsZoningBurntsiennaModifier",
-        "desc": "Cenários dinâmicos previsíveis.",
-        "reason": "Enfatiza acertar um alvo em movimento, em vez de ler movimentos aleatórios."
-      },
-      {
-        "name": "n0tified Dynamic Long",
-        "code": "KovaaKsCapturingTaggedDub",
-        "desc": "Cenários de clicking dinâmico randomizados.",
-        "reason": "Treina a habilidade de acertar inimigos fazendo counter-strafe."
-      },
-      {
-        "name": "Val Dynamic 15 min Easy",
-        "code": "KovaaKsCrouchingViscousNightfall",
-        "desc": "Alguns cenários de clicking dinâmico.",
-        "reason": "Treina a habilidade de acertar inimigos dinâmicos."
-      },
-      {
-        "name": "Easy General Dynamic West Proter",
-        "code": "KovaaKsLosingJumpyBot",
-        "desc": "Cenários fáceis de clicking dinâmico.",
-        "reason": "Feita para ajudar iniciantes em aim training a aprender dynamic."
-      },
-      {
-        "name": "Psev Small Dynamic",
-        "code": "KovaaKsMountingCamouflagedReflex",
-        "desc": "Cenários pequenos de clicking dinâmico.",
-        "reason": "Foco em pequenos movimentos."
-      },
-      {
-        "name": "Dynamic 30 Min",
-        "code": "KovaaKsBuffingSepiaLoot",
-        "desc": "Cenários dinâmicos.",
-        "reason": "A playlist definitiva para enfrentar inimigos fazendo counter-strafe."
-      },
-      {
-        "name": "WPV Horizontal Predictable Half",
-        "code": "KovaaKsGearingGoodTacmap",
-        "desc": "Clicking dinâmico previsível.",
-        "reason": "Enfatiza acertar um alvo previsível."
-      },
-      {
-        "name": "Shy Dynamic",
-        "code": "KovaaKsAdsingWeeklyPick",
-        "desc": "Bots dinâmicos estilo CS com ênfase em strafes curtos.",
-        "reason": "Melhora a habilidade de flickar nos alvos."
-      },
-      {
-        "name": "Random Dynamic Val",
-        "code": "KovaaKsAdventuringGoatedCheater",
-        "desc": "Cenários de clicking dinâmico randomizados.",
-        "reason": "Melhora a habilidade de acertar inimigos fazendo counter-strafe."
-      },
-      {
-        "name": "Random Dynamic 1 Hour",
-        "code": "KovaaKsBunnyhoppingEasyCt",
-        "desc": "Cenários dinâmicos.",
-        "reason": "Melhora a habilidade de acertar inimigos fazendo counter-strafe."
-      },
-      {
-        "name": "LGDynamic",
-        "code": "KovaaKsChallengingRandomFinisher",
-        "desc": "Clicking dinâmico.",
-        "reason": "Para o LowGravity56 ficar menos ruim."
-      }
-    ]
-  },
-  {
-    "cat": "Precisão",
-    "accent": "#ff6b6b",
-    "desc": "Cenários estáticos e pequenos ajustes finos, focados em controle e exatidão.",
-    "rows": [
-      {
-        "name": "Aleksander Valorant",
-        "code": "KovaaKsClearingJunglegreenChoke",
-        "desc": "Supostamente uma cópia da rotina do pro de Valorant Aleksander. Precisão extrema em cenários bem pequenos.",
-        "reason": "Boa para jogadores de nível intermediário-alto."
-      },
-      {
-        "name": "Precision S Easy",
-        "code": "KovaaKsGhostpeekingAlmightyPatrol",
-        "desc": "Uma playlist de precisão fácil para jogadores menos habilidosos.",
-        "reason": "Precisão bem leve. Útil para a maioria dos jogadores de Val, melhor para aimers de nível mais baixo."
-      },
-      {
-        "name": "Precision Easy",
-        "code": "KovaaKsPeakingTealArmor",
-        "desc": "Versão completa da playlist anterior.",
-        "reason": "Para desenvolver controle e ajustes precisos em aimers de nível mais baixo. Melhor para quem está trabalhando pequenos ajustes."
-      },
-      {
-        "name": "Precision Easy Half",
-        "code": "KovaaKsPerfectingThinGasmask",
-        "desc": "Mais uma variante da Precision Easy original. É a mais curta.",
-        "reason": "Mesma coisa que as outras duas."
-      },
-      {
-        "name": "zFlazhy",
-        "code": "KovaaKsPeakingAfkUlt",
-        "desc": "Rotina geral de mira para Valorant.",
-        "reason": "Feita como uma rotina de Valorant que dá para seguir em 20 minutos e ter tudo que se precisa do KovaaK's."
-      },
-      {
-        "name": "Precision Aiming West Proter",
-        "code": "KovaaKsSensingStaticBuystation",
-        "desc": "Vários cenários estáticos.",
-        "reason": "Feita como uma hnA3 mais longa e difícil."
-      },
-      {
-        "name": "Precise Tracking West Proter",
-        "code": "KovaaKsSneakingStaticTacmap",
-        "desc": "Rotina genérica de smoothsphere e controlsphere.",
-        "reason": "Feita para desafiar a precisão de jogadores próximos do nível prata do Voltaic."
-      },
-      {
-        "name": "West Proter Precise Flicks",
-        "code": "KovaaKsTaggingSmallQuest",
-        "desc": "Alguns cenários estáticos e de suavidade.",
-        "reason": "Ajuda a praticar linhas retas nos flicks. Mais curta que a hnA3."
-      },
-      {
-        "name": "1HTMDPE",
-        "code": "KovaaKsBouncingOrangePharmercy",
-        "desc": "Cenários difíceis de tracking preciso.",
-        "reason": "Melhora tiroteios de médio e longo alcance em Apex."
-      },
-      {
-        "name": "Precise Extremism",
-        "code": "KovaaKsPeekingInvincibleRifle",
-        "desc": "Playlist focada em cenários estáticos bem pequenos.",
-        "reason": "Níveis extremos de precisão nos movimentos dos dedos."
-      },
-      {
-        "name": "WP 10 Min Precise Tracking",
-        "code": "KovaaKsAcingButteryEnrage",
-        "desc": "Playlist de 10 minutos focada em tracking preciso.",
-        "reason": "Trabalha pequenos movimentos e habilidades de tracking."
-      },
-      {
-        "name": "50 Minutes Of Precise Flicking West Proter",
-        "code": "KovaaKsClearingCanaryPrecision",
-        "desc": "Cenários pequenos de clicking e ts.",
-        "reason": "Treina flicks precisos."
-      },
-      {
-        "name": "Semi-Precise Tracking West Proter",
-        "code": "KovaaKsCrankingChatfraggedFieldupgrade",
-        "desc": "Cenários de tracking preciso um pouco maiores.",
-        "reason": "Uma playlist de tracking preciso fácil."
-      },
-      {
-        "name": "Precise 15",
-        "code": "KovaaKsSneakingSilverRando",
-        "desc": "15 minutos de cenários pequenos.",
-        "reason": "Foco em clicking preciso."
-      },
-      {
-        "name": "10 Min Precise Tracking",
-        "code": "KovaaKsZoningGearedAntidive",
-        "desc": "Cenários de tracking preciso.",
-        "reason": "Melhora o controle preciso."
-      },
-      {
-        "name": "Precise 10",
-        "code": "KovaaKsWipingFuchsiaController",
-        "desc": "Cenários de flicking preciso.",
-        "reason": "Melhora o controle preciso ao flickar."
-      },
-      {
-        "name": "2 Hours Of NKLS Hell",
-        "code": "KovaaKsUltingTurquoiseAttachment",
-        "desc": "Rotina de Val com foco em precisão e alta diversidade de cenários.",
-        "reason": ""
-      },
-      {
-        "name": "75 Minutes Val Precision",
-        "code": "KovaaKsRocketingCapturedYellowbar",
-        "desc": "Focada em aprender a ser preciso.",
-        "reason": ""
-      },
-      {
-        "name": "25 Min Precise Val",
-        "code": "KovaaKsPeakingMaximumblueEntryfrag",
-        "desc": "Trabalha a mira precisa.",
-        "reason": ""
-      },
-      {
-        "name": "Precise",
-        "code": "KovaaKsAdventuringBrightChaingun",
-        "desc": "Fazer movimentos pequenos e exatos.",
-        "reason": ""
-      },
-      {
-        "name": "Rome Precise",
-        "code": "KovaaKsPerfectingFlankedStart",
-        "desc": "Controle preciso para ajustes finos.",
-        "reason": ""
-      },
-      {
-        "name": "15 Min Precise Tracking",
-        "code": "KovaaKsEntryfraggingCharcoalgrayVehicle",
-        "desc": "Foco em fazer pequenos ajustes finos.",
-        "reason": ""
-      },
-      {
-        "name": "Precise Movements A",
-        "code": "KovaaKsCamouflagingVioletEco",
-        "desc": "",
-        "reason": ""
-      }
-    ]
-  },
-  {
-    "cat": "Velocidade",
-    "accent": "#c084fc",
-    "desc": "TAF, flicks e trocas de alvo — tudo voltado para ganhar rapidez na mira.",
-    "rows": [
-      {
-        "name": "10 Minutes Of Speed",
-        "code": "KovaaKsHeadshottingBlueFlank",
-        "desc": "Cooler TAF e Close Fast Strafes fáceis, feito para ordem aleatória.",
-        "reason": "Playlist curta feita para melhorar o tempo de reação e tiroteios de curto alcance. Jogar em ordem aleatória."
-      },
-      {
-        "name": "zFlazhy Speed",
-        "code": "KovaaKsRaidingAttachedDeathball",
-        "desc": "Rotina geral de Val com foco em velocidade e algum foco em mira geral.",
-        "reason": "Foco em velocidade, mirando rápido. Feita para ajudar a aumentar a velocidade de mira do zFlazhy."
-      },
-      {
-        "name": "TAF Montage",
-        "code": "KovaaKsResettingSmallFlash",
-        "desc": "Rotina com várias variantes de TAF úteis para Valorant e outros tacFPS.",
-        "reason": "Ajuda a trabalhar velocidade e a flickar rápido confiando na própria mira."
-      },
-      {
-        "name": "Speed Flicks West Proter",
-        "code": "KovaaKsRaidingFuchsiaFlash",
-        "desc": "Lista de cenários de TAF e reflexo.",
-        "reason": "Aumenta a velocidade dos flicks e ajuda a mirar mais rápido."
-      },
-      {
-        "name": "West Proter Speed Flicks",
-        "code": "KovaaKsSwitchingSmallAttrition",
-        "desc": "Cenários de troca de alvo e reflexo.",
-        "reason": "Feita para praticar flicks rápidos, mas é mais curta que a hnA1."
-      },
-      {
-        "name": "Faster Tracking",
-        "code": "KovaaKsCrouchingPulledFlash",
-        "desc": "Alguns cenários reativos rápidos.",
-        "reason": "Tiroteios de curto alcance em Apex."
-      },
-      {
-        "name": "Speedy ZexRow",
-        "code": "KovaaKsExitfraggingBrickredDrop",
-        "desc": "Cenários de troca de alvo e reflexo.",
-        "reason": "Feita para trabalhar a velocidade do ZexRow em Val."
-      },
-      {
-        "name": "Val Peeks West Proter YT",
-        "code": "KovaaKsCarryingTanBot",
-        "desc": "Vários cenários que têm uma coisa em comum: velocidade.",
-        "reason": "Treina a habilidade de acertar inimigos dando peek em Valorant."
-      },
-      {
-        "name": "Easy General Flicking West Proter",
-        "code": "KovaaKsJigglepeekingJebaitedSupport",
-        "desc": "Cenários fáceis de flicking.",
-        "reason": "Feita para ajudar iniciantes em aim training a aprender flicking."
-      },
-      {
-        "name": "Psev Evasive",
-        "code": "KovaaKsLosingCaffeinatedDiscord",
-        "desc": "Cenários evasivos de ts.",
-        "reason": "Foco em ajustar a velocidade entre dois alvos."
-      },
-      {
-        "name": "Speed Flicks Easy",
-        "code": "KovaaKsClippingGoldenochreVehicle",
-        "desc": "Cenários de flicking baseados em velocidade.",
-        "reason": "Aprenda a flickar mais rápido."
-      },
-      {
-        "name": "Speedy Dynamic",
-        "code": "KovaaKsCounterstrafingGoldenrodNano",
-        "desc": "Cenários rápidos de clicking dinâmico.",
-        "reason": "Aprenda a clicar em alvos que se movem rapidamente."
-      },
-      {
-        "name": "30 Min Smooth Flick",
-        "code": "KovaaKsPullingBurntsiennaBfg",
-        "desc": "Focada em fazer linhas retas suaves.",
-        "reason": ""
-      },
-      {
-        "name": "15 Minutes Speed",
-        "code": "KovaaKsScreamingCeruleanOperator",
-        "desc": "Focada em aprender a flickar mais rápido.",
-        "reason": ""
-      },
-      {
-        "name": "Aim Faster",
-        "code": "KovaaKsFlickingDenimBrush",
-        "desc": "Mirar mais rápido e de forma mais reativa.",
-        "reason": ""
-      },
-      {
-        "name": "Rome Fast",
-        "code": "KovaaKsPeekingFlankedBug",
-        "desc": "Flicks reflexivos rápidos.",
-        "reason": ""
-      }
-    ]
-  },
-  {
-    "cat": "Reação",
-    "accent": "#4ade80",
-    "desc": "Cenários de reflexo — alvos que aparecem e somem, treinando tempo de reação.",
-    "rows": [
-      {
-        "name": "Reaction",
-        "code": "KovaaKsDodgingOrangeButton",
-        "desc": "Alternância entre cenários de Cooler TAF e tracking reativo.",
-        "reason": "Melhora o tempo de reação geral; o Cooler TAF treina a habilidade de flickar rapidamente sem ajustes, e o reativo treina pequenos ajustes contínuos para quando os flicks erram."
-      },
-      {
-        "name": "Reactive Basic",
-        "code": "KovaaKsBobbingPlumCheater",
-        "desc": "Cenários baseados em reação, 5 minutos, um por um.",
-        "reason": "Feita para aumentar o tempo de reação de jogadores novos, com quase nenhuma habilidade de tracking."
-      },
-      {
-        "name": "Valorant Ultimate",
-        "code": "KovaaKsChatfraggingAcedBlueberry",
-        "desc": "Uma playlist bem reativa e baseada em microflicks.",
-        "reason": "Treina reação e pequenos flicks, o tipo principal de mira em Valorant."
-      },
-      {
-        "name": "15 Minute Reactivity",
-        "code": "KovaaKsExitfraggingZonedDiscord",
-        "desc": "Cenários baseados em reação.",
-        "reason": "Treina reatividade."
-      },
-      {
-        "name": "Easy General Reactions West Proter",
-        "code": "KovaaKsNamedroppingKnockedDeserteagle",
-        "desc": "Cenários fáceis baseados em reação.",
-        "reason": "Feita para ajudar iniciantes em aim training a aprender a reagir."
-      },
-      {
-        "name": "Accel Aim Bot",
-        "code": "KovaaKsBloomingSaltyCatalyst",
-        "desc": "Cenários de TS e reflexo.",
-        "reason": "Aprenda a flickar mais rápido com aceleração (accel)."
-      },
-      {
-        "name": "Reactions",
-        "code": "KovaaKsPingingDiagonalTacmap",
-        "desc": "Cenários de flicking baseados em reflexo.",
-        "reason": "Uma playlist para aprender a flickar mais rápido."
-      },
-      {
-        "name": "Reacting",
-        "code": "KovaaKsTrollingBaitedBlueberry",
-        "desc": "Cenários onde alvos aparecem e desaparecem.",
-        "reason": "Aprenda a reagir quando você é peekado."
-      },
-      {
-        "name": "Reacting and Speed",
-        "code": "KovaaKsClickingOlivegreenMain",
-        "desc": "Cenários de flicking baseados em reação.",
-        "reason": "Melhora o tempo de reação ao flickar."
-      },
-      {
-        "name": "Reactions 10 Min",
-        "code": "KovaaKsAscendingGodlikeOfftank",
-        "desc": "Cenários baseados em reação.",
-        "reason": "Melhora a habilidade de reagir a alvos."
-      },
-      {
-        "name": "LGReaction",
-        "code": "KovaaKsPickingGrayLostsector",
-        "desc": "Uma playlist de flicking baseada em velocidade.",
-        "reason": "Para o LowGravity56 ficar menos ruim."
-      },
-      {
-        "name": "Reactivity",
-        "code": "KovaaKsBoomstickingEggplantSecret",
-        "desc": "Tracking para voltar a mirar no alvo.",
-        "reason": ""
-      },
-      {
-        "name": "Randomized Dynamic + Reactions",
-        "code": "KovaaKsZoningBraveAdd",
-        "desc": "Reação e dynamic randomizado.",
-        "reason": ""
-      },
-      {
-        "name": "25 Minutes Reactions",
-        "code": "KovaaKsRocketingChestnutFinisher",
-        "desc": "Aprenda a reagir e depois flickar nos alvos.",
-        "reason": ""
-      },
-      {
-        "name": "25 Min Dynamic Val React Focus",
-        "code": "KovaaKsSneakingClippyMonster",
-        "desc": "Reagir a mudanças de direção aleatórias, como inimigos fazendo counter-strafe.",
-        "reason": ""
-      }
-    ]
-  },
-  {
-    "cat": "Microajustes",
-    "accent": "#38bdf8",
-    "desc": "Pequenos movimentos finos de mão/dedos, o refinamento final da mira.",
-    "rows": [
-      {
-        "name": "Val Track West Proter Easy",
-        "code": "KovaaKsRocketingGodlikeBuystation",
-        "desc": "Alguns cenários de tracking preciso.",
-        "reason": "Ajuda com microajustes em jogos tacFPS."
-      },
-      {
-        "name": "Micro Adjustments West Proter Easy",
-        "code": "KovaaKsSensingGoldenochreLowground",
-        "desc": "Alguns cenários pequenos de flick angulado e controlsphere platinum.",
-        "reason": "Ajuda com microajustes em jogos tacFPS."
-      },
-      {
-        "name": "Micro Tracking West Proter",
-        "code": "KovaaKsStrikingSlowDeathball",
-        "desc": "Vertsphere e controlsphere.",
-        "reason": "Foco no controle motor pequeno e preciso necessário nos microajustes."
-      },
-      {
-        "name": "Micro Adjustments 30 West Proter",
-        "code": "KovaaKsAfkingTurquoiseDunk",
-        "desc": "Playlist rápida de microajustes.",
-        "reason": "Treina velocidade e técnica em microajustes."
-      },
-      {
-        "name": "Micro Adjustments Fast West Proter",
-        "code": "KovaaKsBuyingWhiteOfficer",
-        "desc": "Rotina simples de microajustes.",
-        "reason": "Feita para ser jogada com foco em velocidade."
-      },
-      {
-        "name": "15 Minute Micros West Proter",
-        "code": "KovaaKsEnragingWideSkybot",
-        "desc": "Troca de alvo e tracking para melhorar microajustes.",
-        "reason": "Treina microajustes."
-      },
-      {
-        "name": "Precise Extremism Psev Edition",
-        "code": "KovaaKsParachutingCeruleanAntidive",
-        "desc": "Cenários estáticos pequenos.",
-        "reason": "Foco em clicking pequeno para microajustes."
-      },
-      {
-        "name": "Bigman Cartoon's Speedy Micros",
-        "code": "KovaaKsPullingJunglegreenFireteam",
-        "desc": "Cenários de troca de alvo.",
-        "reason": "Aprenda a microajustar rapidamente."
-      },
-      {
-        "name": "Precise Movements",
-        "code": "KovaaKsQuestingEasyImpact",
-        "desc": "Cenários com alvos relativamente pequenos.",
-        "reason": "Enfatiza micromovimentos precisos."
-      }
-    ]
-  },
-  {
-    "cat": "Técnica e Empunhadura",
-    "accent": "#f472b6",
-    "desc": "Grip, anti-mirroring e postura — a base física por trás da mira.",
-    "rows": [
-      {
-        "name": "Learn Fingertip",
-        "code": "KovaaKsPatrollingBurntsiennaDeserteagle",
-        "desc": "Cenários de clicking estáticos e dinâmicos relativamente pequenos.",
-        "reason": "Feita para 5cm/360, para deixar o usuário mais confortável com o grip fingertip."
-      },
-      {
-        "name": "Upper Arm Aim",
-        "code": "KovaaKsResettingMountedFaction",
-        "desc": "Grande quantidade de cenários com delta theta (ângulo) largo.",
-        "reason": "Ajuda a mirar usando o braço, especialmente se você está mais confortável com movimento de pulso."
-      },
-      {
-        "name": "Uncomfortable Positioning",
-        "code": "link Aim Lab",
-        "desc": "Uma playlist do Aim Lab com cenários majoritariamente estáticos e de ângulo largo.",
-        "reason": "Feita para te forçar até a borda do mousepad, onde você fica desconfortável."
-      },
-      {
-        "name": "Anti Mirror",
-        "code": "KovaaKsCounterstrafingNarrowDodge",
-        "desc": "Cenários de anti-espelhamento, tanto de tracking quanto de clicking.",
-        "reason": "Feita para deixar as pessoas mais confortáveis com anti-mirroring, especialmente em jogos de TTK baixo onde espelhar pode decidir a partida, como em Val."
-      },
-      {
-        "name": "Bullying Palm Grippers",
-        "code": "KovaaKsSwitchingJumboInitiator",
-        "desc": "Cenários precisos com bastante movimento vertical, de tracking e clicking estático.",
-        "reason": "Feita para convencer usuários de grip 'palm' de que o grip deles não é eficaz."
-      },
-      {
-        "name": "COD Easy",
-        "code": "KovaaKsPeakingJunglegreenFalldamage",
-        "desc": "Principalmente troca de alvo.",
-        "reason": "Troque entre alvos rapidamente."
-      },
-      {
-        "name": "Wide Flicks",
-        "code": "KovaaKsPeekingKnockedCamp",
-        "desc": "Cenários que enfatizam movimento e/ou flicks de ângulo largo.",
-        "reason": "Aprenda a usar as bordas do seu mousepad."
-      },
-      {
-        "name": "MEGA Grip Finding",
-        "code": "KovaaKsCapturingMiniPlunder",
-        "desc": "Cenários pequenos e ts.",
-        "reason": "Encontre um grip (empunhadura)."
-      },
-      {
-        "name": "Grip Finding",
-        "code": "KovaaKsBouncingExtraDeathball",
-        "desc": "Trabalha a busca por um grip (empunhadura).",
-        "reason": ""
-      },
-      {
-        "name": "Stop Shaking",
-        "code": "KovaaKsBuyingVerticalTank",
-        "desc": "",
-        "reason": ""
-      }
-    ]
-  },
-  {
-    "cat": "Aquecimento",
-    "accent": "#fbbf24",
-    "desc": "Rotinas curtas para aquecer antes de jogar Valorant.",
-    "rows": [
-      {
-        "name": "Mega Warm Up",
-        "code": "KovaaKsBloomingMagentaTacmap",
-        "desc": "Cenários parecidos com Valorant.",
-        "reason": "Aquecimento para Valorant."
-      },
-      {
-        "name": "10 Min Val Gen Warm Up",
-        "code": "KovaaKsNerfingFarCard",
-        "desc": "Aquecimento fácil para Valorant.",
-        "reason": ""
-      }
-    ]
-  },
-  {
-    "cat": "Geral / Outros",
-    "accent": "#9ca3af",
-    "desc": "Rotinas completas que misturam vários tipos de cenário em uma só playlist.",
-    "rows": [
-      {
-        "name": "kek3xhalf",
-        "code": "KovaaKsNerfingBuggedSentinel",
-        "desc": "Uma versão cortada pela metade da terceira rotina hnA.",
-        "reason": "Para quem tem pouco tempo treinar mira gastando menos tempo com pathing eficiente."
-      },
-      {
-        "name": "Regular Aim West Proter",
-        "code": "KovaaKsStrikingTanShard",
-        "desc": "Todo tipo de cenário necessário para treinar Valorant.",
-        "reason": "Feita para praticar todos os diferentes tipos de mira em Valorant. Para jogadores que não são top tier nem perto disso."
-      },
-      {
-        "name": "hnA1",
-        "code": "KovaaKsNamedroppingPlumFov",
-        "desc": "Literalmente a primeira rotina hnA do guia hnA, não é minha.",
-        "reason": "Economiza tempo de quem iria consultar o guia e esta planilha. /speed"
-      },
-      {
-        "name": "Normal Pacing",
-        "code": "KovaaKsStrikingSlowPlunder",
-        "desc": "Alguns cenários de flick.",
-        "reason": "Pratique o ritmo da sua mira como você normalmente faria no jogo."
-      },
-      {
-        "name": "Static Smooth",
-        "code": "KovaaKsPlunderingDinkedLowground",
-        "desc": "Cenários estáticos suaves.",
-        "reason": "Uma playlist para aprender a flickar com suavidade."
-      },
-      {
-        "name": "No COMs",
-        "code": "KovaaKsUltingBaitedScoutrifle",
-        "desc": "Cenários com multiplicador de headshot.",
-        "reason": "Aprenda a mirar na cabeça."
-      },
-      {
-        "name": "WPV Predictable (Hori) Med Shortened",
-        "code": "KovaaKsVibratingBlackHighground",
-        "desc": "Uma versão encurtada da WPV Predictable (Hori) Med.",
-        "reason": "Aprenda a acertar alvos previsíveis em movimento."
-      },
-      {
-        "name": "30 Min Easy Val",
-        "code": "KovaaKsAfkingCornflowerOptic",
-        "desc": "Cenários.",
-        "reason": "Melhora em Valorant, para quem é novo no mnk."
-      },
-      {
-        "name": "Moving Targets",
-        "code": "KovaaKsMountingMagentaOptic",
-        "desc": "Trabalha acertar inimigos em movimento.",
-        "reason": ""
-      },
-      {
-        "name": "Vertical Angles",
-        "code": "KovaaKsWipingBoxedClear",
-        "desc": "Trabalha acertar tiros verticais.",
-        "reason": ""
-      },
-      {
-        "name": "VGI",
-        "code": "KovaaKsNamedroppingFantasticFeed",
-        "desc": "Mecânicas gerais de Val, com ênfase em movimento.",
-        "reason": ""
-      },
-      {
-        "name": "30 Min RandLongStrafeHeavy",
-        "code": "KovaaKsFlankingChestnutTacmap",
-        "desc": "Dynamic randomizado de Val enfatizando strafes longos.",
-        "reason": ""
-      },
-      {
-        "name": "25 Min Gen Val",
-        "code": "KovaaKsSwitchingCopperDps",
-        "desc": "Uma rotina geral de Valorant.",
-        "reason": ""
-      },
-      {
-        "name": "Jord1",
-        "code": "KovaaKsDodging90Teleport",
-        "desc": "",
-        "reason": ""
-      }
-    ]
-  }
-];
+/* CATEGORIES removido — agora vem de protectedContent (ver ContentContext) */
 
 // ============================================================================
 // Fluxo de autenticação com Supabase:
@@ -1005,50 +256,53 @@ const AUTH_STEPS = {
 };
 
 // ============================================================================
-// Sessão local (24h): como o login não é feito via Supabase Auth (é um RPC
-// próprio de usuário/senha vinculado ao HWID), não existe um token de sessão
-// vindo do servidor. Pra evitar pedir login de novo a cada F5, guardamos no
-// localStorage o horário do login + o HWID do dispositivo, e consideramos a
-// sessão válida por 24h (e só nesse mesmo dispositivo). Passado esse prazo
-// (ou se o HWID salvo não bater mais), a sessão expira e o login é pedido de
-// novo — igual a um "desloga sozinho depois de 24h".
+// Sessão: o localStorage guarda só o TOKEN opaco emitido pelo servidor no
+// login (não mais HWID+timestamp). O token sozinho não prova nada — ele é
+// SEMPRE reconfirmado com validate_session() no Postgres a cada carregamento
+// de página (ver revalidateSession, chamado no mount de AimTrainingPlaylists).
+// Isso fecha o bypass antigo: antes bastava escrever no localStorage um
+// objeto { deviceId, loggedInAt } com o HWID atual pra "logar" sem key nem
+// senha, porque a checagem nunca saía do navegador. Agora, sem uma linha
+// válida (não expirada, não revogada, HWID batendo) na tabela sessions do
+// banco, validate_session sempre retorna ok:false e o acesso é negado.
 // ============================================================================
-const SESSION_STORAGE_KEY = "__atk_session";
-const SESSION_DURATION_MS = 24 * 60 * 60 * 1000; // 24 horas
+const SESSION_STORAGE_KEY = "__atk_session_token";
 
-function readStoredSession() {
+function readStoredSessionToken() {
   try {
-    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed?.loggedInAt || !parsed?.deviceId) return null;
-    if (Date.now() - parsed.loggedInAt > SESSION_DURATION_MS) {
-      localStorage.removeItem(SESSION_STORAGE_KEY);
-      return null;
-    }
-    return parsed;
+    return localStorage.getItem(SESSION_STORAGE_KEY);
   } catch {
     return null;
   }
 }
 
-function writeStoredSession(deviceId) {
+function writeStoredSessionToken(token) {
   try {
-    localStorage.setItem(
-      SESSION_STORAGE_KEY,
-      JSON.stringify({ deviceId, loggedInAt: Date.now() })
-    );
+    localStorage.setItem(SESSION_STORAGE_KEY, token);
   } catch {
     // localStorage pode estar bloqueado (modo privado, etc.)
   }
 }
 
-function clearStoredSession() {
+function clearStoredSessionToken() {
   try {
     localStorage.removeItem(SESSION_STORAGE_KEY);
   } catch {
     // noop
   }
+}
+
+// Revalida o token contra o Postgres — nunca confia no que está salvo
+// localmente sem essa checagem passar.
+async function revalidateSession(token, hwid) {
+  if (!token || !hwid) return false;
+  const { data, error } = await supabase.rpc("validate_session", {
+    p_token: token,
+    p_hwid: hwid,
+  });
+  if (error) return false;
+  const result = Array.isArray(data) ? data[0] : data;
+  return Boolean(result?.ok);
 }
 
 function LoginScreen({ onSuccess }) {
@@ -1131,7 +385,7 @@ function LoginScreen({ onSuccess }) {
       return;
     }
 
-    onSuccess(deviceId);
+    onSuccess(deviceId, result.token);
   }
 
   async function handleValidateKey(e) {
@@ -1203,16 +457,9 @@ function LoginScreen({ onSuccess }) {
       return;
     }
 
-    // Sucesso: volta para a tela inicial de login, já com HWID vinculado
-    setHwidHasAccount(true);
-    setStep(AUTH_STEPS.LOGIN);
-    setUser(newUser.trim());
-    setPass("");
-    setKeyInput("");
-    setValidatedKey(null);
-    setNewUser("");
-    setNewPass("");
-    setNewPass2("");
+    // Sucesso: registro já cria uma sessão válida (login automático), então
+    // vamos direto pro app em vez de pedir login de novo.
+    onSuccess(deviceId, result.token);
   }
 
   return (
@@ -1649,97 +896,30 @@ const ACCEL_TOOLS = [
   },
 ];
 
-const ROTINA_ITEMS = [
-  {
-    n: 1,
-    name: "Teste de Detecção Avançado",
-    desc: "Este é um teste de percepção. Eu o utilizo para determinar meu tempo de reação antes de iniciar outras tarefas. Ele me ajuda a verificar se estou melhorando meu tempo de reação.",
-    link: "https://humanbenchmark.com/tests/reactiontime",
-  },
-  {
-    n: 2,
-    name: "Velocidade de Decisão",
-    desc: "Esta é uma tarefa cognitiva. Ela ajuda você a tomar decisões mais rápidas durante o treinamento e no jogo. Não é obrigatória e você pode pular esta tarefa da lista de reprodução, se quiser.",
-  },
-  {
-    n: 3,
-    name: "PentaKill Standard",
-    desc: "Este é um desafio de simulação, então não ajudará a melhorar sua pontuação. No entanto, o PentaKill é ótimo para praticar a seleção de tiros, algo com que a maioria das pessoas tem dificuldade.",
-  },
-  {
-    n: 4,
-    name: "Spidershot Speed",
-    desc: "Agora, vamos ao que interessa. O Spidershot Speed é, na minha opinião, um dos melhores desafios do jogo para desenvolver velocidade em flicks longos. Você decide se faz o desafio de Velocidade primeiro ou o de Precisão primeiro.",
-  },
-  {
-    n: 5,
-    name: "Velocidade de Microshot",
-    desc: "O Microshot Speed ajuda você a desenvolver a velocidade necessária para os micro-flicks que você precisará usar nos jogos. Certifique-se de incluí-lo em seu treinamento.",
-  },
-  {
-    n: 6,
-    name: "Precisão no Spidershot",
-    desc: "O Spidershot Precision ajuda a desenvolver a memória muscular para movimentos amplos, mas, ao contrário do Spidershot Speed, a precisão diminui à medida que o objeto se torna mais preciso. Isso significa que a precisão é mais importante do que a velocidade em jogos reais, então você deve se concentrar na precisão em vez da velocidade. Não se preocupe se seu tempo de reação for muito lento. Concentrar-se na precisão acabará por torná-lo mais rápido. Certifique-se de incluí-la em seu treinamento.",
-  },
-  {
-    n: 7,
-    name: "Precisão em Microdisparos",
-    desc: "Desenvolva a precisão em microdisparos. Incorpore-os ao seu treinamento.",
-  },
-  {
-    n: 8,
-    name: "StrafeTrack Ultimate",
-    desc: "Agora vamos analisar o aspecto de rastreamento da mira. Esta tarefa é fácil para começar, pois o objeto se move em linha reta em frente aos seus olhos. Como esta tarefa não exige muito movimento das mãos, comece por aqui para praticar o rastreamento (Tracking). Certifique-se de incluí-la em seu treinamento.",
-  },
-  {
-    n: 9,
-    name: "CircleTrack Ultimate",
-    desc: "Um nível acima do StrafeTrack, o CircleTrack exige movimentos amplos das mãos conforme os objetos se movem. Se você tem baixa sensibilidade essa tarefa pode ser cansativa. No entanto, considero o CircleTrack superior ao StrafeTrack na maioria dos jogos, mas não deixe de praticar nenhum dos dois. Certifique-se de incluí-los no seu treinamento.",
-  },
-  {
-    n: 10,
-    name: "CircleShot Ultimate",
-    desc: "CircleShot combina rastreamento, velocidade e precisão. São necessários três tiros para eliminar um alvo, mas ele se move de forma bastante aleatória. A velocidade é crucial para um rastreamento eficiente e para a taxa de eliminações por segundo (KPS), critérios essenciais para subir no ranking. Ao mesmo tempo, o jogo prioriza a precisão, já que o objetivo é alcançar a máxima acurácia. Certifique-se de incorporá-lo ao seu treinamento.",
-  },
-  {
-    n: 11,
-    name: "SpiderShot Ultimate",
-    desc: 'Este desafio vai consolidar tudo o que você aprendeu nos dez desafios anteriores. Os alvos variam de tamanho, combinando velocidade e precisão, daí o nome "Ultimate". Não deixe de incluí-lo no seu treinamento.',
-  },
-  {
-    n: 12,
-    name: "Microshot Ultimate",
-    desc: "Termine o seu dia com este desafio e incorpore-o ao seu treino.",
-  },
-  {
-    n: 13,
-    name: "Microflex Standard",
-    desc: "Tanto o Spidershot quanto o Microshot são bons, mas têm um problema fundamental. Eles conseguem memorizar onde o objeto central vai aparecer, então focam no piloto automático. Isso não é muito útil em situações reais de jogo. É por isso que o Microflex é melhor para treinar reflexos rápidos. Os objetos aparecem aleatoriamente na tela e permanecem por um curto período, então você precisa ser rápido e preciso. Certifique-se de incluí-lo no seu treinamento.",
-  },
-  {
-    n: 14,
-    name: "Sixshot Ultimate",
-    desc: "Os objetos aqui são muito pequenos, então é necessária uma precisão extrema para alcançar uma boa pontuação. Este desafio exigirá um tempo de reação significativamente mais rápido do que os outros desafios, mas não desanime. Desenvolva a precisão primeiro e, em seguida, aumente a velocidade gradualmente. Certifique-se de incorporar isso ao seu treinamento.",
-  },
-  {
-    n: 15,
-    name: "Spidershot180 Ultimate",
-    desc: "Este desafio foi projetado para treinar o giro de 180 graus. No entanto, ele tem uma falha, pois nem sempre resulta em um giro de 180 graus bem-sucedido. Criei uma publicação separada sobre um design melhor para o Spidershot180. Eu pessoalmente não o uso porque consigo fazer o giro de 180 graus muito bem, mas o recomendo se você estiver começando a treinar sua mira.",
-  },
-];
+/* ROTINA_ITEMS removido — agora vem de protectedContent (ver ContentContext) */
 
 const ROTINA_STORAGE_KEY = "__atk_rotina_step";
 
 function RotinaDiaria() {
-  const [step, setStep] = useState(() => {
+  const { content, loading, error } = useProtectedContent();
+  const ROTINA_ITEMS = content?.rotina_items || [];
+
+  const [step, setStep] = useState(1);
+
+  // Só restaura o passo salvo (e valida contra o tamanho real da rotina)
+  // depois que ROTINA_ITEMS chega do servidor.
+  useEffect(() => {
+    if (!ROTINA_ITEMS.length) return;
     try {
       const saved = Number(localStorage.getItem(ROTINA_STORAGE_KEY));
-      if (Number.isFinite(saved) && saved >= 1 && saved <= ROTINA_ITEMS.length + 1) return saved;
+      if (Number.isFinite(saved) && saved >= 1 && saved <= ROTINA_ITEMS.length + 1) {
+        setStep(saved);
+      }
     } catch {
       // localStorage pode estar bloqueado
     }
-    return 1;
-  });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ROTINA_ITEMS.length]);
 
   useEffect(() => {
     try {
@@ -1755,6 +935,17 @@ function RotinaDiaria() {
 
   const total = ROTINA_ITEMS.length;
   const finished = step > total;
+
+  if (loading) {
+    return <div className="text-[#5c5768] text-sm p-5">Carregando rotina...</div>;
+  }
+  if (error || !total) {
+    return (
+      <div className="text-[#5c5768] text-sm p-5">
+        Não foi possível carregar a rotina agora. Tente recarregar a página.
+      </div>
+    );
+  }
 
   return (
     <div>
@@ -3075,6 +2266,8 @@ const KOVAAKS_BENCHMARKS_BY_CATEGORY = [
 
 // Ranks padrão do KovaaK's (No Rank + 19 tiers), na ordem que a própria API
 // devolve no campo "ranks" da resposta de progresso de benchmark.
+// Dados de referência genéricos (nomes de rank padrão do KovaaK's), não são
+// conteúdo pago — ficam locais mesmo.
 const KOVAAKS_DEFAULT_RANK_NAMES = [
   "No Rank", "Bronze I", "Bronze II", "Bronze III",
   "Silver I", "Silver II", "Silver III",
@@ -3883,7 +3076,7 @@ function KovaaksProfileLookup() {
 // Chama a Edge Function "analyze-video-clip" via multipart/form-data.
 // ============================================================================
 
-const MAX_VIDEO_MB = 45;
+const MAX_VIDEO_MB = 80;
 const RECOMMENDED_MAX_SECONDS = 60;
 
 function formatBytes(bytes) {
@@ -3892,6 +3085,8 @@ function formatBytes(bytes) {
 }
 
 function IAVideoAnalyzer() {
+  const { content: protectedContent } = useProtectedContent();
+  const CATEGORIES = protectedContent?.categories || [];
   const [videoFile, setVideoFile] = useState(null);
   const [videoUrl, setVideoUrl] = useState(null);
   const [videoDuration, setVideoDuration] = useState(null);
@@ -4118,7 +3313,7 @@ function IAVideoAnalyzer() {
               <h3 className="text-sm font-bold text-[#f1ecff] m-0 mb-3">Rotina sugerida</h3>
               <div className="flex flex-col gap-3 mb-2">
                 {(result.routine || []).map((d, i) => {
-                  const local = findLocalSuggestions(d.focus);
+                  const local = findLocalSuggestions(d.focus, CATEGORIES);
                   return (
                     <div key={i} className="bg-[#000000] border border-[#201f24] rounded-[9px] p-4">
                       <div className="flex items-center gap-2 flex-wrap mb-1.5">
@@ -4191,11 +3386,11 @@ const LOCAL_CATEGORY_KEYWORDS = [
   { cat: "Microajustes", keywords: ["micro", "correction"] },
 ];
 
-function findLocalSuggestions(apiCategoryName) {
+function findLocalSuggestions(apiCategoryName, categories) {
   const lower = (apiCategoryName || "").toLowerCase();
   const match = LOCAL_CATEGORY_KEYWORDS.find((m) => m.keywords.some((k) => lower.includes(k)));
   if (!match) return null;
-  const catData = CATEGORIES.find((c) => c.cat === match.cat);
+  const catData = (categories || []).find((c) => c.cat === match.cat);
   if (!catData) return null;
   return { localCat: match.cat, rows: catData.rows.slice(0, 3) };
 }
@@ -4255,6 +3450,8 @@ function buildLocalRoutine(weakness) {
 }
 
 function IARoutineGenerator() {
+  const { content: protectedContent } = useProtectedContent();
+  const CATEGORIES = protectedContent?.categories || [];
   const [steamInput, setSteamInput] = useState("");
   const [loadingProfile, setLoadingProfile] = useState(false);
   const [loadingBenchmark, setLoadingBenchmark] = useState(false);
@@ -4527,7 +3724,7 @@ function IARoutineGenerator() {
                       <h3 className="text-sm font-bold text-[#f1ecff] m-0 mb-3">Rotina sugerida</h3>
                       <div className="flex flex-col gap-3 mb-4">
                         {(aiResult.routine || []).map((d, i) => {
-                          const local = findLocalSuggestions(d.focus);
+                          const local = findLocalSuggestions(d.focus, CATEGORIES);
                           return (
                             <div key={i} className="bg-[#000000] border border-[#201f24] rounded-[9px] p-4">
                               <div className="flex items-center gap-2 flex-wrap mb-1.5">
@@ -4592,30 +3789,42 @@ function IARoutineGenerator() {
   );
 }
 
+// ============================================================================
+// AimTrainingPlaylists — cuida só de bootstrap de sessão: no mount, se houver
+// um token salvo, ele é SEMPRE reconfirmado com validate_session() no
+// Postgres (nunca aceito "de cara" só por existir no localStorage). É essa
+// reconfirmação no servidor que fecha o bypass antigo, onde bastava escrever
+// um objeto local com o HWID atual pra passar pela checagem.
+// ============================================================================
 export default function AimTrainingPlaylists() {
   const [authenticated, setAuthenticated] = useState(false);
   const [checkingSession, setCheckingSession] = useState(true);
   const [entered, setEntered] = useState(false);
+  const [sessionToken, setSessionToken] = useState(null);
+  const [hwid, setHwid] = useState(null);
 
-  // Ao carregar a página (ou dar F5), verifica se já existe uma sessão local
-  // válida (mesmo HWID + menos de 24h desde o login) antes de mostrar a tela
-  // de login. Isso evita pedir login toda vez que a página é atualizada.
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const stored = readStoredSession();
-      if (!stored) {
-        if (!cancelled) setCheckingSession(false);
-        return;
-      }
       const id = await getDeviceId();
       if (cancelled) return;
-      if (stored.deviceId === id) {
+      setHwid(id);
+
+      const token = readStoredSessionToken();
+      if (!token) {
+        setCheckingSession(false);
+        return;
+      }
+
+      const ok = await revalidateSession(token, id);
+      if (cancelled) return;
+      if (ok) {
+        setSessionToken(token);
         setAuthenticated(true);
         setTimeout(() => setEntered(true), 30);
       } else {
-        // sessão salva não bate com o dispositivo atual: descarta
-        clearStoredSession();
+        // token inexistente, expirado, revogado, ou HWID não bate: descarta.
+        clearStoredSessionToken();
       }
       setCheckingSession(false);
     })();
@@ -4624,11 +3833,53 @@ export default function AimTrainingPlaylists() {
     };
   }, []);
 
-  function handleLogout() {
-    clearStoredSession();
+  async function handleLogout() {
+    if (sessionToken) {
+      // revoga no banco — não é só limpar o navegador local.
+      supabase.rpc("logout_account", { p_token: sessionToken }).catch(() => {});
+    }
+    clearStoredSessionToken();
     setEntered(false);
     setAuthenticated(false);
+    setSessionToken(null);
   }
+
+  if (checkingSession) {
+    // Evita piscar a tela de login enquanto revalida a sessão no servidor.
+    return <div className="min-h-screen bg-black" />;
+  }
+
+  if (!authenticated) {
+    return (
+      <LoginScreen
+        onSuccess={(deviceId, token) => {
+          writeStoredSessionToken(token);
+          setSessionToken(token);
+          setHwid(deviceId);
+          setAuthenticated(true);
+          setTimeout(() => setEntered(true), 30);
+        }}
+      />
+    );
+  }
+
+  return (
+    <ContentProvider sessionToken={sessionToken} hwid={hwid}>
+      <AuthenticatedApp entered={entered} onLogout={handleLogout} />
+    </ContentProvider>
+  );
+}
+
+// ============================================================================
+// AuthenticatedApp — só é montado depois de sessão validada no servidor.
+// CATEGORIES agora vem do ContentContext (buscado na Edge Function
+// get-protected-content, que exige sessão válida), não mais de uma constante
+// dentro do bundle público.
+// ============================================================================
+function AuthenticatedApp({ entered, onLogout }) {
+  const { content, loading: contentLoading, error: contentError } = useProtectedContent();
+  const CATEGORIES = content?.categories || [];
+
   const [page, setPage] = useState("playlists"); // playlists | sensitivity | resources | accel | rotina | aimlab | tracking | sensimatcher | kovaaks | fivemgen | iaroutine | iavideo
   const [search, setSearch] = useState("");
   const [activeCat, setActiveCat] = useState("all");
@@ -4644,7 +3895,7 @@ export default function AimTrainingPlaylists() {
 
   const totalCount = useMemo(
     () => CATEGORIES.reduce((sum, c) => sum + c.rows.length, 0),
-    []
+    [CATEGORIES]
   );
 
   const filtered = useMemo(() => {
@@ -4659,26 +3910,26 @@ export default function AimTrainingPlaylists() {
       });
       return { ...cat, rows };
     }).filter((cat) => cat.rows.length > 0);
-  }, [search, activeCat]);
+  }, [search, activeCat, CATEGORIES]);
 
   function toggleRow(key) {
     setExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
   }
 
-  if (checkingSession) {
-    // Evita piscar a tela de login enquanto verifica se já existe sessão válida.
-    return <div className="min-h-screen bg-black" />;
-  }
+  const handleLogout = onLogout;
 
-  if (!authenticated) {
+  if (contentLoading) {
     return (
-      <LoginScreen
-        onSuccess={(deviceId) => {
-          writeStoredSession(deviceId);
-          setAuthenticated(true);
-          setTimeout(() => setEntered(true), 30);
-        }}
-      />
+      <div className="min-h-screen bg-black flex items-center justify-center text-[#9a95a8] text-sm gap-2">
+        <Loader2 size={16} className="animate-spin" /> Carregando conteúdo...
+      </div>
+    );
+  }
+  if (contentError) {
+    return (
+      <div className="min-h-screen bg-black flex items-center justify-center text-[#9a95a8] text-sm">
+        Não foi possível carregar o conteúdo agora. Tente recarregar a página.
+      </div>
     );
   }
 

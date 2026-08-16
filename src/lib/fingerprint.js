@@ -1,18 +1,21 @@
 // ============================================================================
 // "HWID" no navegador = fingerprint do dispositivo/navegador.
 //
-// IMPORTANTE: um site em React NÃO tem acesso a identificadores reais de
-// hardware (isso só é possível em apps nativos/desktop). O que fazemos aqui é
-// combinar várias características do navegador e do dispositivo (GPU, fontes,
-// canvas, timezone, etc.) em um hash estável, e persistir esse valor
-// localmente para que o mesmo dispositivo sempre gere o mesmo ID.
+// IMPORTANTE (limite físico, não falta de código): um navegador não expõe
+// identificadores reais de hardware. O que fazemos é combinar sinais do
+// dispositivo/GPU/tela num hash ESTÁVEL e 100% DETERMINÍSTICO — sem nenhum
+// valor aleatório salvo localmente. Isso garante que, para o MESMO
+// dispositivo, o hash final é sempre igual, independente do navegador, de
+// estar em guia anônima, ou de localStorage ter sido limpo.
 //
-// É o mesmo princípio usado por painéis de key/licença baseados em web.
-// Não é infalível contra um usuário técnico que apague dados do navegador,
-// mas impede o compartilhamento casual de login.
+// Removemos de propósito navigator.userAgent e navigator.language do cálculo,
+// porque esses dois sinais mudam MUITO entre navegadores diferentes no mesmo
+// PC (Chrome vs Firefox vs Edge) e eram parte do motivo do HWID variar.
+// Os sinais restantes (GPU, tela, timezone, canvas) tendem a ser os mais
+// parecidos entre navegadores diferentes na mesma máquina — mas não há
+// garantia de 100% de igualdade entre navegadores distintos: isso é
+// proteção anti-tracking deles, não falha daqui.
 // ============================================================================
-
-const STORAGE_KEY = "__atk_device_id";
 
 async function sha256(text) {
   const data = new TextEncoder().encode(text);
@@ -53,12 +56,12 @@ function getWebglRenderer() {
   }
 }
 
+// Sinais que tendem a ser estáveis PARA O MESMO DISPOSITIVO. Não incluímos
+// nada gerado em tempo de execução (sem random, sem timestamp, sem UA/idioma).
 async function computeRawFingerprint() {
   const parts = [
-    navigator.userAgent,
-    navigator.language,
-    String(navigator.hardwareConcurrency || ""),
-    String(navigator.deviceMemory || ""),
+    navigator.hardwareConcurrency || "",
+    navigator.deviceMemory || "",
     String(screen.width) + "x" + String(screen.height) + "x" + String(screen.colorDepth),
     Intl.DateTimeFormat().resolvedOptions().timeZone,
     getWebglRenderer(),
@@ -67,29 +70,9 @@ async function computeRawFingerprint() {
   return parts.join("###");
 }
 
-// Retorna sempre o mesmo ID para o mesmo navegador/dispositivo.
-// Um ID aleatório extra é salvo localmente para reforçar a unicidade entre
-// navegadores que tenham fingerprints muito parecidos (ex: mesma máquina).
+// Sempre recalcula (não lê/escreve localStorage) — determinístico para o
+// mesmo dispositivo, em qualquer navegador ou guia anônima.
 export async function getDeviceId() {
-  let stored = null;
-  try {
-    stored = localStorage.getItem(STORAGE_KEY);
-  } catch {
-    // localStorage pode estar bloqueado (modo privado, etc.)
-  }
-
-  if (stored) return stored;
-
   const raw = await computeRawFingerprint();
-  const salt =
-    crypto.randomUUID?.() ?? String(Date.now()) + Math.random().toString(16);
-  const hash = await sha256(raw + "::" + salt);
-
-  try {
-    localStorage.setItem(STORAGE_KEY, hash);
-  } catch {
-    // se não conseguir persistir, ainda retorna o hash desta sessão
-  }
-
-  return hash;
+  return sha256(raw);
 }
