@@ -61,7 +61,10 @@ function getWebglRenderer() {
 async function computeRawFingerprint() {
   const parts = [
     navigator.hardwareConcurrency || "",
-    navigator.deviceMemory || "",
+    // navigator.deviceMemory foi removido: não existe no Firefox (sempre
+    // undefined) e no Chrome/Edge pode variar entre sessões conforme o
+    // modo de energia do sistema — era uma das causas do HWID mudar no
+    // mesmo PC.
     String(screen.width) + "x" + String(screen.height) + "x" + String(screen.colorDepth),
     Intl.DateTimeFormat().resolvedOptions().timeZone,
     getWebglRenderer(),
