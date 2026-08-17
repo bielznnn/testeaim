@@ -30,11 +30,18 @@ function useProtectedContent() {
 
 async function fetchProtectedContent(sessionToken, hwid) {
   const functionsUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/get-protected-content`;
+  const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
   const res = await fetch(functionsUrl, {
     method: "GET",
     headers: {
       "x-session-token": sessionToken,
       "x-hwid": hwid,
+      // O gateway do Supabase exige apikey/Authorization em toda chamada
+      // a Edge Function, mesmo que a função em si valide sessão+HWID por
+      // conta própria. Sem isso, a requisição nem chega no seu index.ts —
+      // é rejeitada antes, com "No API key found in request".
+      "apikey": anonKey,
+      "Authorization": `Bearer ${anonKey}`,
     },
   });
   if (!res.ok) {
