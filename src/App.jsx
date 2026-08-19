@@ -384,8 +384,8 @@ function LoginScreen({ onSuccess }) {
         setError("Acesso não autorizado: esta conta está vinculada a outro dispositivo.");
       } else if (reason === "acesso_expirado") {
         setError("Sua key expirou. Fale com o suporte para renovar seu acesso.");
-      } else if (reason === "limite_dispositivos") {
-        setError("Limite de 2 dispositivos atingido para esta conta.");
+      } else if (reason === "limite_de_dispositivos_atingido") {
+        setError("Limite de dispositivos atingido para esta conta.");
       } else {
         setError("Usuário ou senha incorretos.");
       }
@@ -394,7 +394,7 @@ function LoginScreen({ onSuccess }) {
       return;
     }
 
-    onSuccess(deviceId, result.token);
+    onSuccess(deviceId, result.session_token);
   }
 
   async function handleValidateKey(e) {
@@ -468,7 +468,7 @@ function LoginScreen({ onSuccess }) {
 
     // Sucesso: registro já cria uma sessão válida (login automático), então
     // vamos direto pro app em vez de pedir login de novo.
-    onSuccess(deviceId, result.token);
+    onSuccess(deviceId, result.session_token);
   }
 
   return (
@@ -3845,7 +3845,7 @@ export default function AimTrainingPlaylists() {
   async function handleLogout() {
     if (sessionToken) {
       // revoga no banco — não é só limpar o navegador local.
-      supabase.rpc("logout_account", { p_token: sessionToken }).catch(() => {});
+      supabase.rpc("logout", { p_token: sessionToken }).catch(() => {});
     }
     clearStoredSessionToken();
     setEntered(false);
