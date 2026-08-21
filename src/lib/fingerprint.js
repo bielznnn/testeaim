@@ -1,20 +1,24 @@
 // ============================================================================
-// "HWID" no navegador = fingerprint do dispositivo/navegador.
+// Coleta de sinais do dispositivo.
 //
-// IMPORTANTE (limite físico, não falta de código): um navegador não expõe
-// identificadores reais de hardware. O que fazemos é combinar sinais do
-// dispositivo/GPU/tela num hash ESTÁVEL e 100% DETERMINÍSTICO — sem nenhum
-// valor aleatório salvo localmente. Isso garante que, para o MESMO
-// dispositivo, o hash final é sempre igual, independente do navegador, de
-// estar em guia anônima, ou de localStorage ter sido limpo.
+// MUDANÇA DE MODELO em relação à versão anterior: aqui NÃO geramos mais um
+// hash único e determinístico tratado como "HWID". Isso não existe de forma
+// confiável via navegador (ver conversa) — qualquer diferença mínima entre
+// Chrome/Firefox/Edge no mesmo PC já quebraria um hash fechado.
 //
-// Removemos de propósito navigator.userAgent e navigator.language do cálculo,
-// porque esses dois sinais mudam MUITO entre navegadores diferentes no mesmo
-// PC (Chrome vs Firefox vs Edge) e eram parte do motivo do HWID variar.
-// Os sinais restantes (GPU, tela, timezone, canvas) tendem a ser os mais
-// parecidos entre navegadores diferentes na mesma máquina — mas não há
-// garantia de 100% de igualdade entre navegadores distintos: isso é
-// proteção anti-tracking deles, não falha daqui.
+// Em vez disso, mandamos os componentes SEPARADOS pro servidor, que faz uma
+// comparação difusa (quantos batem) contra os dispositivos já confiáveis da
+// conta. Isso é o que tolera pequenas variações entre navegadores no mesmo
+// PC, e o que faz sentido pro requisito de "reconhecer o mesmo dispositivo
+// mesmo trocando de navegador".
+//
+// Limite físico que continua valendo (não tem como contornar via browser):
+// - Tor Browser uniformiza esses sinais de propósito -> não vai bater com
+//   o fingerprint do Chrome/Firefox do mesmo usuário, e isso é esperado.
+// - Um atacante técnico pode, em teoria, forjar manualmente esses valores
+//   via devtools. O que torna isso caro/não trivial pra um usuário comum
+//   compartilhando key é a combinação com IP/sub-rede + bloqueio direto de
+//   dispositivo novo no servidor (ver schema_device_auth.sql).
 // ============================================================================
 
 async function sha256(text) {
@@ -25,7 +29,7 @@ async function sha256(text) {
     .join("");
 }
 
-function getCanvasFingerprint() {
+function getCanvasSample() {
   try {
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d");
@@ -36,46 +40,51 @@ function getCanvasFingerprint() {
     ctx.fillStyle = "#f60";
     ctx.fillRect(0, 0, 220, 30);
     ctx.fillStyle = "#069";
-    ctx.fillText("aimtraining-fp", 2, 2);
+    ctx.fillText("device-signals", 2, 2);
     return canvas.toDataURL();
   } catch {
     return "no-canvas";
   }
 }
 
-function getWebglRenderer() {
+function getWebglInfo() {
   try {
     const canvas = document.createElement("canvas");
     const gl = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
-    if (!gl) return "no-webgl";
+    if (!gl) return { renderer: "no-webgl", vendor: "no-webgl" };
     const ext = gl.getExtension("WEBGL_debug_renderer_info");
-    if (!ext) return "no-debug-ext";
-    return gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) + "|" + gl.getParameter(ext.UNMASKED_VENDOR_WEBGL);
+    if (!ext) return { renderer: "no-debug-ext", vendor: "no-debug-ext" };
+    return {
+      renderer: String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)),
+      vendor: String(gl.getParameter(ext.UNMASKED_VENDOR_WEBGL)),
+    };
   } catch {
-    return "no-webgl";
+    return { renderer: "no-webgl", vendor: "no-webgl" };
   }
 }
 
-// Sinais que tendem a ser estáveis PARA O MESMO DISPOSITIVO. Não incluímos
-// nada gerado em tempo de execução (sem random, sem timestamp, sem UA/idioma).
-async function computeRawFingerprint() {
-  const parts = [
-    navigator.hardwareConcurrency || "",
-    // navigator.deviceMemory foi removido: não existe no Firefox (sempre
-    // undefined) e no Chrome/Edge pode variar entre sessões conforme o
-    // modo de energia do sistema — era uma das causas do HWID mudar no
-    // mesmo PC.
-    String(screen.width) + "x" + String(screen.height) + "x" + String(screen.colorDepth),
-    Intl.DateTimeFormat().resolvedOptions().timeZone,
-    getWebglRenderer(),
-    getCanvasFingerprint(),
-  ];
-  return parts.join("###");
-}
+// Retorna os componentes brutos (pra auditoria/debug no banco) e a versão
+// achatada "chave:valor" usada na comparação difusa no servidor.
+export async function collectDeviceSignals() {
+  const webgl = getWebglInfo();
+  const canvasHash = await sha256(getCanvasSample());
 
-// Sempre recalcula (não lê/escreve localStorage) — determinístico para o
-// mesmo dispositivo, em qualquer navegador ou guia anônima.
-export async function getDeviceId() {
-  const raw = await computeRawFingerprint();
-  return sha256(raw);
+  const fingerprint = {
+    cores: navigator.hardwareConcurrency || 0,
+    screen: `${screen.width}x${screen.height}x${screen.colorDepth}`,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "",
+    platform: navigator.platform || "",
+    touch_points: navigator.maxTouchPoints || 0,
+    gpu_renderer: webgl.renderer,
+    gpu_vendor: webgl.vendor,
+    // Sinal mais fraco de propósito (pode variar entre navegadores por
+    // causa de antialiasing/fontes) — pesa pouco no score de comparação.
+    canvas: canvasHash.slice(0, 16),
+  };
+
+  const fingerprint_keys = Object.entries(fingerprint).map(
+    ([key, value]) => `${key}:${value}`
+  );
+
+  return { fingerprint, fingerprint_keys };
 }

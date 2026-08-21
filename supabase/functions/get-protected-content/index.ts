@@ -1,8 +1,12 @@
 // Edge Function: get-protected-content
-// Só devolve o conteúdo pago (CATEGORIES, ROTINA_ITEMS, benchmarks etc.)
-// DEPOIS de validar token de sessão + HWID no banco, usando a service_role
-// key (nunca exposta ao cliente). Sem sessão válida, o JSON nem sai daqui —
-// diferente do modelo antigo, onde tudo já vinha dentro do bundle público.
+// Só devolve o conteúdo pago DEPOIS de validar o token de sessão no banco
+// (validate_session), usando a service_role key (nunca exposta ao cliente).
+//
+// Não recebemos mais x-hwid aqui. O vínculo com o dispositivo já é
+// decidido no momento do login, dentro de login_account/register_account
+// (fingerprint difuso — dispositivo novo que não bate é bloqueado ali).
+// Esta função só confirma que a sessão daquele login continua válida (não
+// expirou, não foi revogada, o dispositivo continua "trusted").
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -11,7 +15,7 @@ const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*", // troque pelo seu domínio em produção
-  "Access-Control-Allow-Headers": "authorization, x-hwid, x-session-token, content-type, apikey, x-client-info",
+  "Access-Control-Allow-Headers": "authorization, x-session-token, content-type, apikey, x-client-info",
 };
 
 Deno.serve(async (req) => {
@@ -21,9 +25,8 @@ Deno.serve(async (req) => {
 
   try {
     const token = req.headers.get("x-session-token");
-    const hwid = req.headers.get("x-hwid");
 
-    if (!token || !hwid) {
+    if (!token) {
       return new Response(JSON.stringify({ error: "missing_session" }), {
         status: 401,
         headers: { ...CORS_HEADERS, "content-type": "application/json" },
@@ -34,20 +37,13 @@ Deno.serve(async (req) => {
 
     // Revalida no banco — a Edge Function nunca confia em nada vindo do
     // cliente sem checar contra o Postgres primeiro.
-    //
-    // Nota sobre IP: validate_session() também atualiza o IP da sessão via
-    // get_request_ip() no Postgres, mas quando chamado a partir DAQUI o IP
-    // capturado é o desta Edge Function (server-to-server), não o do
-    // navegador do usuário — isso é esperado e não é um problema, porque o
-    // IP "de verdade" já foi registrado no login (login_account) e na
-    // revalidação de sessão feita direto do browser no mount do app
-    // (revalidateSession -> supabase.rpc, sem passar por Edge Function).
     const { data: validation, error: validationError } = await admin.rpc(
       "validate_session",
-      { p_token: token, p_hwid: hwid }
+      { p_token: token }
     );
 
-    const ok = Array.isArray(validation) ? validation[0]?.ok : validation?.ok;
+    const row = Array.isArray(validation) ? validation[0] : validation;
+    const ok = row?.ok;
 
     if (validationError || !ok) {
       return new Response(JSON.stringify({ error: "invalid_session" }), {

@@ -6,7 +6,7 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
 } from "recharts";
 import { supabase } from "./lib/supabaseClient";
-import { getDeviceId } from "./lib/fingerprint";
+import { collectDeviceSignals } from "./lib/fingerprint";
 
 const LOGO_URL = "https://i.pinimg.com/736x/0c/e2/fe/0ce2fe87d48974a5310c09bca66acadf.jpg";
 
@@ -28,18 +28,17 @@ function useProtectedContent() {
   return useContext(ContentContext);
 }
 
-async function fetchProtectedContent(sessionToken, hwid) {
+async function fetchProtectedContent(sessionToken) {
   const functionsUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/get-protected-content`;
   const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
   const res = await fetch(functionsUrl, {
     method: "GET",
     headers: {
       "x-session-token": sessionToken,
-      "x-hwid": hwid,
       // O gateway do Supabase exige apikey/Authorization em toda chamada
-      // a Edge Function, mesmo que a função em si valide sessão+HWID por
-      // conta própria. Sem isso, a requisição nem chega no seu index.ts —
-      // é rejeitada antes, com "No API key found in request".
+      // a Edge Function, mesmo que a função em si valide sessão por conta
+      // própria. Sem isso, a requisição nem chega no seu index.ts — é
+      // rejeitada antes, com "No API key found in request".
       "apikey": anonKey,
       "Authorization": `Bearer ${anonKey}`,
     },
@@ -51,17 +50,17 @@ async function fetchProtectedContent(sessionToken, hwid) {
   return json.content;
 }
 
-function ContentProvider({ sessionToken, hwid, children }) {
+function ContentProvider({ sessionToken, children }) {
   const [state, setState] = useState({ content: null, loading: true, error: null });
 
   useEffect(() => {
     let cancelled = false;
-    if (!sessionToken || !hwid) {
+    if (!sessionToken) {
       setState({ content: null, loading: false, error: null });
       return;
     }
     setState((s) => ({ ...s, loading: true, error: null }));
-    fetchProtectedContent(sessionToken, hwid)
+    fetchProtectedContent(sessionToken)
       .then((content) => {
         if (!cancelled) setState({ content, loading: false, error: null });
       })
@@ -71,7 +70,7 @@ function ContentProvider({ sessionToken, hwid, children }) {
     return () => {
       cancelled = true;
     };
-  }, [sessionToken, hwid]);
+  }, [sessionToken]);
 
   return <ContentContext.Provider value={state}>{children}</ContentContext.Provider>;
 }
@@ -300,12 +299,15 @@ function clearStoredSessionToken() {
 }
 
 // Revalida o token contra o Postgres — nunca confia no que está salvo
-// localmente sem essa checagem passar.
-async function revalidateSession(token, hwid) {
-  if (!token || !hwid) return false;
+// localmente sem essa checagem passar. Só o token importa aqui: o
+// dispositivo já foi conferido (fingerprint difuso) no momento do login,
+// dentro de login_account/register_account. A revalidação contínua só
+// confirma que a sessão continua ativa e que o dispositivo não foi
+// bloqueado depois (validate_session já checa "trusted" internamente).
+async function revalidateSession(token) {
+  if (!token) return false;
   const { data, error } = await supabase.rpc("validate_session", {
     p_token: token,
-    p_hwid: hwid,
   });
   if (error) return false;
   const result = Array.isArray(data) ? data[0] : data;
@@ -314,7 +316,11 @@ async function revalidateSession(token, hwid) {
 
 function LoginScreen({ onSuccess }) {
   const [step, setStep] = useState(AUTH_STEPS.LOGIN);
-  const [deviceId, setDeviceId] = useState(null);
+  // "signals" guarda { fingerprint, fingerprint_keys } — não mais um HWID
+  // único. O servidor compara os componentes de forma difusa (ver
+  // best_trusted_match no Postgres), o que tolera variações entre
+  // navegadores no mesmo PC sem depender de um hash fechado e exato.
+  const [signals, setSignals] = useState(null);
   const [hwidHasAccount, setHwidHasAccount] = useState(null); // null = carregando
 
   // usuário/senha (login)
@@ -340,13 +346,15 @@ function LoginScreen({ onSuccess }) {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const id = await getDeviceId();
+      const s = await collectDeviceSignals();
       if (cancelled) return;
-      setDeviceId(id);
-      const { data, error } = await supabase.rpc("check_hwid_registered", { p_hwid: id });
+      setSignals(s);
+      const { data, error } = await supabase.rpc("check_hwid_registered", {
+        p_fingerprint_keys: s.fingerprint_keys,
+      });
       if (cancelled) return;
       if (error) {
-        console.error("Falha ao verificar HWID:", error);
+        console.error("Falha ao verificar dispositivo:", error);
         setHwidHasAccount(false); // fail-safe: mostra o botão em caso de erro de conexão
       } else {
         setHwidHasAccount(Boolean(data));
@@ -364,14 +372,15 @@ function LoginScreen({ onSuccess }) {
 
   async function handleSubmit(e) {
     e.preventDefault();
-    if (!deviceId || loading) return;
+    if (!signals || loading) return;
     setLoading(true);
     setError("");
 
     const { data, error: rpcError } = await supabase.rpc("login_account", {
       p_username: user.trim(),
       p_password: pass,
-      p_hwid: deviceId,
+      p_fingerprint: signals.fingerprint,
+      p_fingerprint_keys: signals.fingerprint_keys,
     });
 
     setLoading(false);
@@ -381,7 +390,7 @@ function LoginScreen({ onSuccess }) {
     if (rpcError || !result?.success) {
       const reason = result?.reason;
       if (reason === "acesso_nao_autorizado") {
-        setError("Acesso não autorizado: esta conta está vinculada a outro dispositivo.");
+        setError("Acesso não autorizado: esta conta está vinculada a outro dispositivo. Fale com o suporte para liberar este dispositivo.");
       } else if (reason === "acesso_expirado") {
         setError("Sua key expirou. Fale com o suporte para renovar seu acesso.");
       } else if (reason === "limite_de_dispositivos_atingido") {
@@ -394,18 +403,18 @@ function LoginScreen({ onSuccess }) {
       return;
     }
 
-    onSuccess(deviceId, result.session_token);
+    onSuccess(result.session_token);
   }
 
   async function handleValidateKey(e) {
     e.preventDefault();
-    if (!deviceId || keyLoading) return;
+    if (!signals || keyLoading) return;
     setKeyLoading(true);
     setKeyError("");
 
     const { data, error: rpcError } = await supabase.rpc("validate_key", {
       p_key: keyInput.trim(),
-      p_hwid: deviceId,
+      p_fingerprint_keys: signals.fingerprint_keys,
     });
 
     setKeyLoading(false);
@@ -427,7 +436,7 @@ function LoginScreen({ onSuccess }) {
 
   async function handleRegister(e) {
     e.preventDefault();
-    if (!deviceId || registerLoading) return;
+    if (!signals || registerLoading) return;
     setRegisterError("");
 
     if (newPass !== newPass2) {
@@ -446,7 +455,8 @@ function LoginScreen({ onSuccess }) {
     setRegisterLoading(true);
     const { data, error: rpcError } = await supabase.rpc("register_account", {
       p_key: validatedKey,
-      p_hwid: deviceId,
+      p_fingerprint: signals.fingerprint,
+      p_fingerprint_keys: signals.fingerprint_keys,
       p_username: newUser.trim(),
       p_password: newPass,
     });
@@ -468,7 +478,7 @@ function LoginScreen({ onSuccess }) {
 
     // Sucesso: registro já cria uma sessão válida (login automático), então
     // vamos direto pro app em vez de pedir login de novo.
-    onSuccess(deviceId, result.session_token);
+    onSuccess(result.session_token);
   }
 
   return (
@@ -565,7 +575,7 @@ function LoginScreen({ onSuccess }) {
               )}
               <button
                 type="submit"
-                disabled={loading || !deviceId}
+                disabled={loading || !signals}
                 className="w-full flex items-center justify-center gap-2 text-white font-bold text-sm py-3.5 rounded-xl border-none cursor-pointer transition-transform hover:-translate-y-0.5 disabled:opacity-60 disabled:cursor-not-allowed disabled:hover:translate-y-0"
                 style={{
                   background: "linear-gradient(135deg, #7c3aed, #c084fc)",
@@ -622,7 +632,7 @@ function LoginScreen({ onSuccess }) {
             )}
             <button
               type="submit"
-              disabled={keyLoading || !deviceId}
+              disabled={keyLoading || !signals}
               className="w-full flex items-center justify-center gap-2 text-white font-bold text-sm py-3.5 rounded-xl border-none cursor-pointer transition-transform hover:-translate-y-0.5 disabled:opacity-60 disabled:cursor-not-allowed disabled:hover:translate-y-0"
               style={{
                 background: "linear-gradient(135deg, #7c3aed, #c084fc)",
@@ -688,7 +698,7 @@ function LoginScreen({ onSuccess }) {
             )}
             <button
               type="submit"
-              disabled={registerLoading || !deviceId}
+              disabled={registerLoading || !signals}
               className="w-full flex items-center justify-center gap-2 text-white font-bold text-sm py-3.5 rounded-xl border-none cursor-pointer transition-transform hover:-translate-y-0.5 disabled:opacity-60 disabled:cursor-not-allowed disabled:hover:translate-y-0"
               style={{
                 background: "linear-gradient(135deg, #7c3aed, #c084fc)",
@@ -3810,29 +3820,27 @@ export default function AimTrainingPlaylists() {
   const [checkingSession, setCheckingSession] = useState(true);
   const [entered, setEntered] = useState(false);
   const [sessionToken, setSessionToken] = useState(null);
-  const [hwid, setHwid] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const id = await getDeviceId();
-      if (cancelled) return;
-      setHwid(id);
-
       const token = readStoredSessionToken();
       if (!token) {
         setCheckingSession(false);
         return;
       }
 
-      const ok = await revalidateSession(token, id);
+      // O dispositivo já foi validado (fingerprint difuso) no momento do
+      // login, dentro de login_account/register_account. Aqui só
+      // confirmamos que a sessão continua ativa e não foi revogada (ex:
+      // dispositivo virou "blocked" depois, ou expirou).
+      const ok = await revalidateSession(token);
       if (cancelled) return;
       if (ok) {
         setSessionToken(token);
         setAuthenticated(true);
         setTimeout(() => setEntered(true), 30);
       } else {
-        // token inexistente, expirado, revogado, ou HWID não bate: descarta.
         clearStoredSessionToken();
       }
       setCheckingSession(false);
@@ -3861,10 +3869,9 @@ export default function AimTrainingPlaylists() {
   if (!authenticated) {
     return (
       <LoginScreen
-        onSuccess={(deviceId, token) => {
+        onSuccess={(token) => {
           writeStoredSessionToken(token);
           setSessionToken(token);
-          setHwid(deviceId);
           setAuthenticated(true);
           setTimeout(() => setEntered(true), 30);
         }}
@@ -3873,7 +3880,7 @@ export default function AimTrainingPlaylists() {
   }
 
   return (
-    <ContentProvider sessionToken={sessionToken} hwid={hwid}>
+    <ContentProvider sessionToken={sessionToken}>
       <AuthenticatedApp entered={entered} onLogout={handleLogout} />
     </ContentProvider>
   );
