@@ -6,24 +6,42 @@
 // Gemini API (Google) pra gerar um diagnóstico e uma rotina de treino
 // personalizada, com sugestões de foco/mapas/cenários.
 //
-// Essa função usa o mesmo provedor (Gemini) que a "analyze-video-clip", só
-// que sem vídeo — manda só o resumo numérico em texto. Trocamos de Anthropic
-// pra Gemini aqui pra manter as duas funções de IA do projeto no mesmo
-// provedor/chave.
+// POOL DE CHAVES: suporta várias GEMINI_API_KEY ao mesmo tempo (rotação
+// automática em caso de cota estourada/overload), com a MESMA lógica do
+// server/services/gemini.js do sistema principal (Gyle). Veja
+// ../_shared/gemini-pool.ts para os detalhes e as formas de configurar.
 //
 // SETUP:
-//   1. Use a mesma chave já configurada pra "analyze-video-clip"
-//      (ou crie uma nova em https://aistudio.google.com/apikey):
-//      supabase secrets set GEMINI_API_KEY=SUA_CHAVE
-//   2. supabase functions deploy analyze-routine
+//   supabase secrets set GEMINI_API_KEY_1=SUA_CHAVE_1 GEMINI_API_KEY_2=SUA_CHAVE_2 ...
+//   supabase functions deploy analyze-routine
 //
-// Sem essa secret configurada, o front-end (IARoutineGenerator) já cai
+// Sem nenhuma secret configurada, o front-end (IARoutineGenerator) já cai
 // automaticamente num modo local (sem IA) usando só os dados de progresso.
+//
+// LOGGING (admin_schema.sql / log_user_activity):
+//   Loga direto aqui (Opção B do LOGGING_SNIPPET.md), assim não depende do
+//   front-end chamar a RPC depois. Exige que o front passe o header
+//   x-session-token nessa chamada (igual já faz em get-protected-content).
 // ============================================================================
+
+import { createClient } from "npm:@supabase/supabase-js@2";
+import {
+  hasApiKey,
+  getApiKeyCount,
+  pickNextAvailableState,
+  cooldownKey,
+  classifyHttpError,
+  keyNumber,
+  totalKeys,
+  sleep,
+} from "../_shared/gemini-pool.ts";
+
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
+const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-session-token",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
@@ -35,6 +53,23 @@ function jsonResponse(body: unknown, status = 200) {
     status,
     headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
   });
+}
+
+// Loga a ação de forma best-effort: nunca deve derrubar a resposta pro
+// usuário se o log falhar (RPC ausente, coluna diferente, etc.).
+async function logActivity(sessionToken: string | null, detail: Record<string, unknown>) {
+  if (!sessionToken) return;
+  try {
+    const admin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
+    const { error } = await admin.rpc("log_user_activity", {
+      p_session_token: sessionToken,
+      p_action: "ai_analyze_routine",
+      p_detail: detail,
+    });
+    if (error) console.error("log_user_activity falhou:", error);
+  } catch (e) {
+    console.error("log_user_activity falhou:", e);
+  }
 }
 
 type CategorySummary = {
@@ -67,9 +102,14 @@ Responda ESTRITAMENTE em JSON válido, sem markdown, sem texto fora do JSON, no 
   "tips": "string"
 }`;
 
+/**
+ * Chama o Gemini com rotação de chaves. Mesma estratégia do chatCompletion()
+ * em gemini.js: até 3 voltas completas no pool de chaves (maxRounds), com
+ * cooldown por chave em erro de cota/overload, e um pequeno backoff a cada
+ * volta completa pra não martelar o Google sem parar.
+ */
 async function callGemini(summary: CategorySummary[], playerName?: string, benchmarkLabel?: string) {
-  const apiKey = Deno.env.get("GEMINI_API_KEY");
-  if (!apiKey) throw new Error("MISSING_GEMINI_API_KEY");
+  if (!hasApiKey()) throw new Error("MISSING_GEMINI_API_KEY");
 
   const userContent = JSON.stringify({
     player: playerName || "jogador",
@@ -77,34 +117,74 @@ async function callGemini(summary: CategorySummary[], playerName?: string, bench
     categorySummary: summary,
   });
 
-  const res = await fetch(
-    `${GEMINI_API_BASE}/models/${GEMINI_MODEL}:generateContent?key=${apiKey}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
-        contents: [{ role: "user", parts: [{ text: userContent }] }],
-        generationConfig: {
-          responseMimeType: "application/json",
-          temperature: 0.6,
-        },
-      }),
-    }
-  );
+  const requestBody = JSON.stringify({
+    system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
+    contents: [{ role: "user", parts: [{ text: userContent }] }],
+    generationConfig: {
+      responseMimeType: "application/json",
+      temperature: 0.6,
+    },
+  });
 
-  if (!res.ok) {
+  const maxRounds = 3;
+  const total = totalKeys();
+  const maxAttempts = Math.max(total, 1) * maxRounds;
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const state = pickNextAvailableState();
+
+    let res: Response;
+    try {
+      res = await fetch(
+        `${GEMINI_API_BASE}/models/${GEMINI_MODEL}:generateContent?key=${state.key}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: requestBody,
+        }
+      );
+    } catch (networkErr) {
+      // Erro de rede (não é resposta do Gemini) — trata como retryable,
+      // tenta a próxima chave.
+      lastError = networkErr;
+      cooldownKey(state, false);
+      continue;
+    }
+
+    if (res.ok) {
+      const data = await res.json();
+      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!text) throw new Error("GEMINI_EMPTY_RESPONSE");
+      const cleaned = text.replace(/```json|```/g, "").trim();
+      return JSON.parse(cleaned);
+    }
+
     const errBody = await res.text().catch(() => "");
     console.error("Gemini generateContent error:", res.status, errBody);
-    throw new Error("GEMINI_FETCH_FAILED_" + res.status);
+    const { isOverload, isQuota, isRetryable } = classifyHttpError(res.status, errBody);
+    lastError = new Error(`GEMINI_FETCH_FAILED_${res.status}${errBody ? ": " + errBody : ""}`);
+
+    if (!isRetryable) {
+      // Erro que não é de cota/overload (ex: prompt inválido) — não
+      // adianta trocar de chave.
+      throw lastError;
+    }
+
+    cooldownKey(state, isQuota);
+    console.warn(
+      `[gemini] Chave #${keyNumber(state)}/${total} falhou (${
+        isOverload ? "modelo sobrecarregado (503/high demand)" : "rate limit/cota"
+      }) — tentando a próxima.`
+    );
+
+    if ((attempt + 1) % total === 0) {
+      const round = Math.floor((attempt + 1) / total);
+      await sleep(Math.min(500 * round, 2000));
+    }
   }
 
-  const data = await res.json();
-  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) throw new Error("GEMINI_EMPTY_RESPONSE");
-
-  const cleaned = text.replace(/```json|```/g, "").trim();
-  return JSON.parse(cleaned);
+  throw lastError || new Error("Todas as chaves GEMINI_API_KEY disponíveis estão indisponíveis no momento.");
 }
 
 Deno.serve(async (req: Request) => {
@@ -116,6 +196,12 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ error: "METHOD_NOT_ALLOWED" }, 405);
   }
 
+  if (!hasApiKey()) {
+    return jsonResponse({ error: "MISSING_GEMINI_API_KEY" }, 500);
+  }
+
+  const sessionToken = req.headers.get("x-session-token");
+
   try {
     const body = await req.json().catch(() => ({}));
     const summary = Array.isArray(body?.summary) ? body.summary : [];
@@ -123,7 +209,16 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: "MISSING_SUMMARY" }, 400);
     }
 
+    console.log(`[analyze-routine] Pool com ${getApiKeyCount()} chave(s) Gemini configurada(s).`);
+
     const result = await callGemini(summary, body?.playerName, body?.benchmarkLabel);
+
+    // Log best-effort — não bloqueia nem falha a resposta.
+    logActivity(sessionToken, {
+      benchmarkLabel: body?.benchmarkLabel ?? null,
+      categoryCount: summary.length,
+    });
+
     return jsonResponse(result);
   } catch (err) {
     console.error(err);

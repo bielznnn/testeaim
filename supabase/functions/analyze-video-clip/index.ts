@@ -10,10 +10,23 @@
 // como entrada (só texto, imagem e PDF). A Gemini API tem suporte nativo a
 // vídeo e mantém um tier gratuito nos modelos "Flash".
 //
+// POOL DE CHAVES: suporta várias GEMINI_API_KEY, com a MESMA lógica de
+// rotação/cooldown do server/services/gemini.js do sistema principal (Gyle).
+// Veja ../_shared/gemini-pool.ts.
+//
+// IMPORTANTE (diferença em relação à analyze-routine): um arquivo enviado
+// pela Files API do Gemini fica atrelado ao PROJETO da chave que fez o
+// upload. Não dá pra fazer upload com a chave #1 e gerar o texto com a
+// chave #2 — o file_uri não vai ser reconhecido. Por isso, aqui a rotação
+// acontece em nível de "tentativa completa" (upload + análise): se uma
+// chave estoura cota (no upload OU na geração), trocamos de chave e
+// REENVIAMOS o vídeo do zero com a próxima chave disponível — só erros
+// realmente transitórios (arquivo ainda processando, 503 passageiro)
+// continuam sendo re-tentados na MESMA chave, como já era antes.
+//
 // SETUP:
-//   1. Crie uma chave em https://aistudio.google.com/apikey
-//   2. supabase secrets set GEMINI_API_KEY=SUA_CHAVE
-//   3. supabase functions deploy analyze-video-clip
+//   supabase secrets set GEMINI_API_KEY_1=SUA_CHAVE_1 GEMINI_API_KEY_2=SUA_CHAVE_2 ...
+//   supabase functions deploy analyze-video-clip
 //
 // LIMITES IMPORTANTES (configure no front-end também):
 //   - Mantenha os vídeos curtos (recomendado: 15–60s) e comprimidos.
@@ -26,11 +39,32 @@
 //     (mais previsível, mas você precisa atualizar manualmente quando a
 //     Google depreciar), troque pelo nome exato do modelo — confira a lista
 //     atual em https://ai.google.dev/gemini-api/docs/models
+//
+// LOGGING (admin_schema.sql / log_user_activity):
+//   Loga direto aqui (Opção B do LOGGING_SNIPPET.md), assim não depende do
+//   front-end chamar a RPC depois. Exige que o front passe o header
+//   x-session-token nessa chamada (igual já faz em get-protected-content).
 // ============================================================================
+
+import { createClient } from "npm:@supabase/supabase-js@2";
+import {
+  hasApiKey,
+  getApiKeyCount,
+  pickNextAvailableState,
+  cooldownKey,
+  classifyHttpError,
+  keyNumber,
+  totalKeys,
+  sleep,
+  type KeyState,
+} from "../_shared/gemini-pool.ts";
+
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
+const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-session-token",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
@@ -42,6 +76,10 @@ const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 // Supabase (confira a documentação atual do seu plano).
 const MAX_VIDEO_BYTES = 45 * 1024 * 1024;
 
+// Orçamento total de wall-clock pro fluxo INTEIRO (upload + análise,
+// somando todas as chaves tentadas). Supabase costuma cortar em ~150s.
+const TOTAL_TIME_BUDGET_MS = 130_000;
+
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -49,8 +87,21 @@ function jsonResponse(body: unknown, status = 200) {
   });
 }
 
-function sleep(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+// Loga a ação de forma best-effort: nunca deve derrubar a resposta pro
+// usuário se o log falhar (RPC ausente, coluna diferente, etc.).
+async function logActivity(sessionToken: string | null, detail: Record<string, unknown>) {
+  if (!sessionToken) return;
+  try {
+    const admin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
+    const { error } = await admin.rpc("log_user_activity", {
+      p_session_token: sessionToken,
+      p_action: "ai_analyze_video",
+      p_detail: detail,
+    });
+    if (error) console.error("log_user_activity falhou:", error);
+  } catch (e) {
+    console.error("log_user_activity falhou:", e);
+  }
 }
 
 const SYSTEM_PROMPT = `Você é um treinador de aim training especializado em jogos FPS (Valorant, CS2,
@@ -98,7 +149,11 @@ async function uploadVideoToGemini(apiKey: string, bytes: Uint8Array, mimeType: 
   });
 
   if (!startRes.ok) {
-    throw new Error("GEMINI_UPLOAD_START_FAILED_" + startRes.status);
+    const errBody = await startRes.text().catch(() => "");
+    const err: any = new Error(`GEMINI_UPLOAD_START_FAILED_${startRes.status}${errBody ? ": " + errBody : ""}`);
+    err.status = startRes.status;
+    err.body = errBody;
+    throw err;
   }
 
   const uploadUrl = startRes.headers.get("x-goog-upload-url");
@@ -116,79 +171,196 @@ async function uploadVideoToGemini(apiKey: string, bytes: Uint8Array, mimeType: 
   });
 
   if (!uploadRes.ok) {
-    throw new Error("GEMINI_UPLOAD_FAILED_" + uploadRes.status);
+    const errBody = await uploadRes.text().catch(() => "");
+    const err: any = new Error(`GEMINI_UPLOAD_FAILED_${uploadRes.status}${errBody ? ": " + errBody : ""}`);
+    err.status = uploadRes.status;
+    err.body = errBody;
+    throw err;
   }
 
   const uploadJson = await uploadRes.json();
-  let file = uploadJson.file;
+  const file = uploadJson.file;
   if (!file?.name || !file?.uri) throw new Error("GEMINI_UPLOAD_MALFORMED_RESPONSE");
 
-  // Passo 3: espera o Gemini terminar de processar o vídeo (estado ACTIVE).
-  let attempts = 0;
-  while (file.state === "PROCESSING" && attempts < 30) {
-    await sleep(2000);
-    const checkRes = await fetch(`${GEMINI_API_BASE}/${file.name}?key=${apiKey}`);
-    if (!checkRes.ok) throw new Error("GEMINI_FILE_STATUS_CHECK_FAILED_" + checkRes.status);
-    file = await checkRes.json();
-    attempts += 1;
-  }
-
-  if (file.state !== "ACTIVE") {
-    throw new Error("GEMINI_FILE_NOT_READY_" + (file.state || "UNKNOWN"));
-  }
-
-  return file as { name: string; uri: string; mimeType: string };
+  // NOTA: propositalmente NÃO ficamos checando o estado do arquivo via
+  // GET /files/{name} aqui. Esse endpoint (files.get / files.list) tem um
+  // bug conhecido e antigo do lado do Gemini que devolve
+  // 500 "Failed to convert server response to JSON" de forma intermitente
+  // (às vezes persistente por dias) — ver issues abertas há +1 ano:
+  //   https://github.com/googleapis/python-genai/issues/680
+  //   https://github.com/googleapis/python-genai/issues/815
+  //   https://github.com/google-gemini/deprecated-generative-ai-js/issues/177
+  // O endpoint generateContent não tem esse problema, então deixamos ele
+  // ser o único ponto que consulta o estado do arquivo — via retry, em
+  // analyzeVideoWithGemini — em vez de fazer polling num endpoint quebrado.
+  return file as { name: string; uri: string; mimeType: string; state?: string };
 }
 
 async function deleteGeminiFile(apiKey: string, fileName: string) {
   await fetch(`${GEMINI_API_BASE}/${fileName}?key=${apiKey}`, { method: "DELETE" });
 }
 
+// O Gemini retorna 400 FAILED_PRECONDITION quando o generateContent é
+// chamado referenciando um arquivo que ainda não terminou de processar
+// (estado PROCESSING, não ACTIVE). Detectamos esse caso pelo texto da
+// mensagem de erro pra decidir se vale a pena tentar de novo.
+function isFileNotReadyYet(status: number, errBody: string) {
+  if (status !== 400 && status !== 403) return false;
+  const normalized = errBody.toLowerCase();
+  return (
+    normalized.includes("not in an active state") ||
+    normalized.includes("is still being processed") ||
+    normalized.includes("processing") ||
+    normalized.includes("not_found") // recém-criado, ainda não propagou
+  );
+}
+
+// No 429 (RESOURCE_EXHAUSTED), o Gemini manda de volta quanto tempo esperar
+// antes de tentar de novo (RetryInfo.retryDelay, ex: "42s"). Lemos esse
+// valor pra decidir mais rápido se vale a pena trocar de chave.
+function parseRetryDelayMs(errBody: string): number | null {
+  try {
+    const parsed = JSON.parse(errBody);
+    const details = parsed?.error?.details;
+    const retryInfo = Array.isArray(details)
+      ? details.find((d: any) => typeof d?.["@type"] === "string" && d["@type"].includes("RetryInfo"))
+      : null;
+    const delay = retryInfo?.retryDelay;
+    if (typeof delay === "string") {
+      const match = delay.match(/([\d.]+)s/);
+      if (match) return Math.ceil(parseFloat(match[1]) * 1000);
+    }
+  } catch {
+    // corpo não era JSON parseável — ignora e cai no fallback do chamador.
+  }
+  return null;
+}
+
+/**
+ * Erro especial usado pra sinalizar "essa chave estourou cota — não
+ * adianta insistir nela, é preciso trocar de chave (e reenviar o vídeo)".
+ */
+class QuotaExceededError extends Error {
+  retryDelayMs: number | null;
+  constructor(message: string, retryDelayMs: number | null = null) {
+    super(message);
+    this.name = "QuotaExceededError";
+    this.retryDelayMs = retryDelayMs;
+  }
+}
+
+/**
+ * Chama generateContent com o arquivo já enviado, tentando NA MESMA chave
+ * (o arquivo pertence ao projeto daquela chave — não dá pra trocar de chave
+ * no meio dessa função). Só re-tenta erros realmente transitórios (arquivo
+ * ainda processando, 503 passageiro). Em erro de cota (429), lança
+ * QuotaExceededError pro chamador decidir se troca de chave e reenvia.
+ */
 async function analyzeVideoWithGemini(
   apiKey: string,
   file: { uri: string; mimeType: string },
-  context: string
+  context: string,
+  timeBudgetMs: number
 ) {
   const userText = context?.trim()
     ? `Contexto enviado pelo jogador: ${context.trim()}`
     : "O jogador não escreveu nenhum contexto adicional. Analise o vídeo livremente.";
 
-  const res = await fetch(
-    `${GEMINI_API_BASE}/models/${GEMINI_MODEL}:generateContent?key=${apiKey}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
-        contents: [
-          {
-            role: "user",
-            parts: [
-              { file_data: { mime_type: file.mimeType, file_uri: file.uri } },
-              { text: userText },
-            ],
+  const startedAt = Date.now();
+  let attempt = 0;
+
+  while (true) {
+    const res = await fetch(
+      `${GEMINI_API_BASE}/models/${GEMINI_MODEL}:generateContent?key=${apiKey}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
+          contents: [
+            {
+              role: "user",
+              parts: [
+                { file_data: { mime_type: file.mimeType, file_uri: file.uri } },
+                { text: userText },
+              ],
+            },
+          ],
+          generationConfig: {
+            responseMimeType: "application/json",
+            temperature: 0.6,
           },
-        ],
-        generationConfig: {
-          responseMimeType: "application/json",
-          temperature: 0.6,
-        },
-      }),
+        }),
+      }
+    );
+
+    if (res.ok) {
+      const data = await res.json();
+      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!text) throw new Error("GEMINI_EMPTY_RESPONSE");
+      const cleaned = text.replace(/```json|```/g, "").trim();
+      return JSON.parse(cleaned);
     }
-  );
 
-  if (!res.ok) {
+    attempt += 1;
     const errBody = await res.text().catch(() => "");
-    console.error("Gemini generateContent error:", res.status, errBody);
-    throw new Error("GEMINI_GENERATE_FAILED_" + res.status);
+    console.error("Gemini generateContent error:", res.status, errBody, `(tentativa ${attempt})`);
+
+    const { isOverload, isQuota } = classifyHttpError(res.status, errBody);
+
+    if (isQuota) {
+      // Cota estourada NESSA chave: não adianta insistir com ela — sinaliza
+      // pro chamador trocar de chave (o que implica reenviar o vídeo).
+      throw new QuotaExceededError(
+        `GEMINI_QUOTA_EXCEEDED_${res.status}${errBody ? ": " + errBody : ""}`,
+        parseRetryDelayMs(errBody)
+      );
+    }
+
+    const elapsed = Date.now() - startedAt;
+    const remainingBudget = timeBudgetMs - elapsed;
+
+    if (remainingBudget <= 0) {
+      throw new Error(`GEMINI_GENERATE_FAILED_${res.status}${errBody ? ": " + errBody : ""}`);
+    }
+
+    const fileNotReady = isFileNotReadyYet(res.status, errBody);
+    const isTransientServerError = res.status >= 500;
+
+    if ((fileNotReady || isOverload || isTransientServerError) && remainingBudget > 3000) {
+      // Espera espaçada (3s a 8s) pra não gastar cota só tentando de novo
+      // enquanto o arquivo processa.
+      const wait = Math.min(3000 + attempt * 1500, 8000);
+      await sleep(Math.min(wait, remainingBudget - 1000));
+      continue;
+    }
+
+    throw new Error(`GEMINI_GENERATE_FAILED_${res.status}${errBody ? ": " + errBody : ""}`);
   }
+}
 
-  const data = await res.json();
-  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) throw new Error("GEMINI_EMPTY_RESPONSE");
+/** Tenta o fluxo completo (upload + análise) com UMA chave específica. */
+async function runFullAttempt(
+  state: KeyState,
+  bytes: Uint8Array,
+  mimeType: string,
+  context: string,
+  timeBudgetMs: number
+) {
+  let geminiFileName: string | null = null;
+  try {
+    const geminiFile = await uploadVideoToGemini(state.key, bytes, mimeType);
+    geminiFileName = geminiFile.name;
 
-  const cleaned = text.replace(/```json|```/g, "").trim();
-  return JSON.parse(cleaned);
+    const result = await analyzeVideoWithGemini(state.key, geminiFile, context, timeBudgetMs);
+    return result;
+  } finally {
+    // Limpa o arquivo no Gemini depois da análise (ele expiraria em 48h de
+    // qualquer forma, mas é mais limpo não deixar acumulando).
+    if (geminiFileName) {
+      deleteGeminiFile(state.key, geminiFileName).catch(() => {});
+    }
+  }
 }
 
 Deno.serve(async (req: Request) => {
@@ -200,12 +372,11 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ error: "METHOD_NOT_ALLOWED" }, 405);
   }
 
-  const apiKey = Deno.env.get("GEMINI_API_KEY");
-  if (!apiKey) {
+  if (!hasApiKey()) {
     return jsonResponse({ error: "MISSING_GEMINI_API_KEY" }, 500);
   }
 
-  let geminiFileName: string | null = null;
+  const sessionToken = req.headers.get("x-session-token");
 
   try {
     const form = await req.formData();
@@ -227,21 +398,64 @@ Deno.serve(async (req: Request) => {
     const mimeType = videoEntry.type || "video/mp4";
     const bytes = new Uint8Array(await videoEntry.arrayBuffer());
 
-    const geminiFile = await uploadVideoToGemini(apiKey, bytes, mimeType);
-    geminiFileName = geminiFile.name;
+    const total = totalKeys();
+    console.log(`[analyze-video-clip] Pool com ${getApiKeyCount()} chave(s) Gemini configurada(s).`);
 
-    const result = await analyzeVideoWithGemini(apiKey, geminiFile, context);
+    const overallStart = Date.now();
+    let lastError: unknown = null;
 
-    return jsonResponse(result);
+    for (let keyAttempt = 0; keyAttempt < total; keyAttempt++) {
+      const remainingOverall = TOTAL_TIME_BUDGET_MS - (Date.now() - overallStart);
+      // Sem tempo suficiente pra mais uma tentativa completa (upload +
+      // margem mínima pra análise) — desiste antes de estourar o timeout
+      // da Edge Function.
+      if (remainingOverall <= 15_000) break;
+
+      const state = pickNextAvailableState();
+
+      try {
+        const result = await runFullAttempt(
+          state,
+          bytes,
+          mimeType,
+          context,
+          Math.max(remainingOverall - 10_000, 15_000) // folga pra upload + delete + resposta
+        );
+
+        // Log best-effort — não bloqueia nem falha a resposta.
+        logActivity(sessionToken, { hasContext: !!context });
+
+        return jsonResponse(result);
+      } catch (err: any) {
+        lastError = err;
+
+        const isQuotaError = err?.name === "QuotaExceededError";
+        const uploadStatus = typeof err?.status === "number" ? err.status : null;
+        const uploadRetryable =
+          uploadStatus !== null && classifyHttpError(uploadStatus, err?.body || "").isRetryable;
+
+        if (isQuotaError || uploadRetryable) {
+          cooldownKey(state, true);
+          console.warn(
+            `[gemini] Chave #${keyNumber(state)}/${total} sem cota (${
+              isQuotaError ? "geração" : "upload"
+            }) — tentando a próxima.`
+          );
+          continue; // troca de chave e reenvia o vídeo do zero
+        }
+
+        // Erro que não é de cota (ex: vídeo inválido, resposta malformada)
+        // — não adianta trocar de chave.
+        break;
+      }
+    }
+
+    console.error(lastError);
+    const message = lastError instanceof Error ? lastError.message : "INTERNAL_ERROR";
+    return jsonResponse({ error: message }, 500);
   } catch (err) {
     console.error(err);
     const message = err instanceof Error ? err.message : "INTERNAL_ERROR";
     return jsonResponse({ error: message }, 500);
-  } finally {
-    // Limpa o arquivo no Gemini depois da análise (ele expiraria em 48h de
-    // qualquer forma, mas é mais limpo não deixar acumulando).
-    if (geminiFileName) {
-      deleteGeminiFile(apiKey, geminiFileName).catch(() => {});
-    }
   }
 });
